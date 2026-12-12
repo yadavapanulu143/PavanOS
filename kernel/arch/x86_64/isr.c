@@ -1,0 +1,117 @@
+#include <isr.h>
+
+#include <console.h>
+#include <idt.h>
+#include <io.h>
+#include <pic.h>
+#include <stdint.h>
+
+#define EXCEPTION_COUNT 32
+#define IRQ_COUNT       16
+#define IRQ_VECTOR_BASE 32
+
+extern void (*isr_stub_table[])(void);
+
+static irq_handler_fn irq_handlers[IRQ_COUNT];
+
+static const char *const exception_names[EXCEPTION_COUNT] = {
+    "Divide Error",                    /* 0  */
+    "Debug",                           /* 1  */
+    "Non-Maskable Interrupt",          /* 2  */
+    "Breakpoint",                      /* 3  */
+    "Overflow",                        /* 4  */
+    "Bound Range Exceeded",            /* 5  */
+    "Invalid Opcode",                  /* 6  */
+    "Device Not Available",            /* 7  */
+    "Double Fault",                    /* 8  */
+    "Coprocessor Segment Overrun",     /* 9  */
+    "Invalid TSS",                     /* 10 */
+    "Segment Not Present",             /* 11 */
+    "Stack-Segment Fault",             /* 12 */
+    "General Protection Fault",        /* 13 */
+    "Page Fault",                      /* 14 */
+    "Reserved",                        /* 15 */
+    "x87 Floating-Point Exception",    /* 16 */
+    "Alignment Check",                 /* 17 */
+    "Machine Check",                   /* 18 */
+    "SIMD Floating-Point Exception",   /* 19 */
+    "Virtualization Exception",        /* 20 */
+    "Control Protection Exception",    /* 21 */
+    "Reserved",                        /* 22 */
+    "Reserved",                        /* 23 */
+    "Reserved",                        /* 24 */
+    "Reserved",                        /* 25 */
+    "Reserved",                        /* 26 */
+    "Reserved",                        /* 27 */
+    "Hypervisor Injection Exception",  /* 28 */
+    "VMM Communication Exception",     /* 29 */
+    "Security Exception",              /* 30 */
+    "Reserved",                        /* 31 */
+};
+
+static uint64_t read_cr2(void)
+{
+    uint64_t value;
+    __asm__ volatile("mov %%cr2, %0" : "=r"(value));
+    return value;
+}
+
+static void exception_panic(const struct interrupt_frame *frame)
+{
+    unsigned vector = (unsigned)frame->vector;
+    const char *name = vector < EXCEPTION_COUNT ? exception_names[vector] : "Unknown";
+
+    kprintf("\n*** KERNEL EXCEPTION %u: %s (error code 0x%x) ***\n",
+            vector, name, (unsigned)frame->error_code);
+    kprintf("  RIP=%p CS=0x%x RFLAGS=%p\n",
+            (void *)(uintptr_t)frame->rip, (unsigned)frame->cs,
+            (void *)(uintptr_t)frame->rflags);
+    kprintf("  RSP=%p SS=0x%x\n",
+            (void *)(uintptr_t)frame->rsp, (unsigned)frame->ss);
+
+    if (vector == 14)
+        kprintf("  CR2=%p (faulting address)\n", (void *)(uintptr_t)read_cr2());
+
+    kprintf("  System halted. Reset or power off the machine.\n");
+
+    cpu_halt_forever();
+}
+
+void isr_init(void)
+{
+    idt_init();
+
+    for (uint8_t vector = 0; vector < EXCEPTION_COUNT + IRQ_COUNT; vector++) {
+        idt_set_gate(vector, isr_stub_table[vector], 0,
+                     IDT_FLAG_PRESENT | IDT_FLAG_DPL0 | IDT_FLAG_INTERRUPT_GATE);
+    }
+
+    idt_load();
+}
+
+void irq_register(uint8_t irq, irq_handler_fn handler)
+{
+    if (irq < IRQ_COUNT)
+        irq_handlers[irq] = handler;
+}
+
+void interrupt_dispatch(struct interrupt_frame *frame)
+{
+    if (frame->vector < EXCEPTION_COUNT) {
+        exception_panic(frame);
+        return;
+    }
+
+    if (frame->vector < IRQ_VECTOR_BASE + IRQ_COUNT) {
+        uint8_t irq = (uint8_t)(frame->vector - IRQ_VECTOR_BASE);
+        irq_handler_fn handler = irq_handlers[irq];
+
+        if (handler != 0)
+            handler();
+
+        pic_send_eoi(irq);
+        return;
+    }
+
+    kprintf("\n*** unexpected interrupt vector %u ***\n", (unsigned)frame->vector);
+}
