@@ -11,27 +11,11 @@
 #include <isr.h>
 #include <keyboard.h>
 #include <pic.h>
+#include <shell.h>
 #include <stdint.h>
+#include <vfs.h>
 
 #define MULTIBOOT_BOOTLOADER_MAGIC 0x2BADB002u
-
-/*
- * Milestone 2 diagnostic: echo buffered keystrokes so the keyboard path can be
- * exercised before the shell exists. Milestone 3 replaces this with a prompt.
- */
-static void keyboard_echo(void)
-{
-    int c;
-
-    while ((c = keyboard_read_char()) >= 0) {
-        if (c == '\b')
-            kprintf("\b \b");
-        else if (c == '\n')
-            kprintf("\n");
-        else if (c >= 0x20 && c < 0x7F)
-            kprintf("%c", c);
-    }
-}
 
 void kmain(uint32_t magic, uint32_t mb_info)
 {
@@ -72,8 +56,10 @@ void kmain(uint32_t magic, uint32_t mb_info)
 
     __asm__ volatile("sti");
 
-    for (;;) {
-        keyboard_echo();
+    vfs_init();
+    shell_run();
+
+    /* EXIT returns here: keep servicing interrupts but do nothing else. */
+    for (;;)
         __asm__ volatile("sti; hlt");
-    }
 }

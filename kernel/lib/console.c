@@ -28,6 +28,12 @@ void console_puts(const char *text)
         console_emit(*text++);
 }
 
+void console_clear(void)
+{
+    vga_clear();
+    serial_write("\x1b[2J\x1b[H");
+}
+
 static void print_uint(uint64_t value, uint32_t base, int uppercase)
 {
     static const char lower_digits[] = "0123456789abcdef";

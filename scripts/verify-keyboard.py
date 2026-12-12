@@ -2,9 +2,9 @@
 """Verify the PS/2 keyboard path end to end by typing into a running guest.
 
 QEMU injects scancodes through the i8042 controller, the kernel decodes them in
-the IRQ1 handler, and the Milestone 2 diagnostic echoes the characters back on
-COM1. The test replays the echo (including backspace handling) and compares the
-resulting lines.
+the IRQ1 handler, and the shell line editor echoes the characters back on COM1.
+The test replays the echo (including backspace handling), strips the "C:\\>"
+prompt prefix and compares the resulting lines.
 
 Usage: python3 scripts/verify-keyboard.py [path/to/pavanos.iso]
 """
@@ -12,6 +12,7 @@ Usage: python3 scripts/verify-keyboard.py [path/to/pavanos.iso]
 from __future__ import annotations
 
 import os
+import re
 import sys
 
 from qemu_harness import BUILD, QemuSession, apply_backspaces, report
@@ -19,9 +20,13 @@ from qemu_harness import BUILD, QemuSession, apply_backspaces, report
 READY = "Keyboard: ready"
 
 
+PROMPT = re.compile(r"^[A-Z]:\\[^>]*>")
+
+
 def typed_lines(serial: str) -> list[str]:
     _, _, echoed = serial.partition(READY)
-    return apply_backspaces(echoed.lstrip("\r\n"))
+    lines = apply_backspaces(echoed.lstrip("\r\n"))
+    return [PROMPT.sub("", line) for line in lines]
 
 
 def main() -> int:

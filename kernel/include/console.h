@@ -7,6 +7,9 @@ void console_init(void);
 void console_putc(char c);
 void console_puts(const char *text);
 
+/* Clear the VGA screen and send the ANSI clear sequence to COM1. */
+void console_clear(void);
+
 /* Minimal formatter: %s %c %d %u %x %p %%. */
 void kprintf(const char *fmt, ...);
 

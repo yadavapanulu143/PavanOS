@@ -11,6 +11,9 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = os.path.join(ROOT, "build")
 
+VGA_BASE = 0xB8000
+VGA_COLS, VGA_ROWS = 80, 25
+
 QEMU_ARGS = [
     "-m", "256M",
     "-smp", "2",
@@ -20,6 +23,28 @@ QEMU_ARGS = [
     "-no-reboot",
     "-display", "none",
 ]
+
+
+KEY_NAMES = {
+    " ": "spc", ".": "dot", ",": "comma", ";": "semicolon", "'": "apostrophe",
+    "/": "slash", "\\": "backslash", "-": "minus", "=": "equal",
+    "`": "grave_accent", "[": "bracket_left", "]": "bracket_right",
+    ":": "shift-semicolon", '"': "shift-apostrophe", "<": "shift-comma",
+    ">": "shift-dot", "?": "shift-slash", "!": "shift-1", "@": "shift-2",
+    "#": "shift-3", "$": "shift-4", "%": "shift-5", "^": "shift-6",
+    "&": "shift-7", "*": "shift-8", "(": "shift-9", ")": "shift-0",
+    "_": "shift-minus", "+": "shift-equal", "{": "shift-bracket_left",
+    "}": "shift-bracket_right", "|": "shift-backslash", "~": "shift-grave_accent",
+}
+
+
+def key_for(char: str) -> str:
+    """Map a printable character to a QEMU sendkey key name."""
+    if char in KEY_NAMES:
+        return KEY_NAMES[char]
+    if char.isupper():
+        return "shift-" + char.lower()
+    return char
 
 
 class Monitor:
@@ -64,6 +89,7 @@ class QemuSession:
     """Boots an ISO headless with a serial log and a monitor socket."""
 
     def __init__(self, iso: str, name: str = "qemu", extra_args: tuple[str, ...] = ()):
+        self.name = name
         self.iso = os.path.abspath(iso)
         self.serial_log = os.path.join(BUILD, f"{name}-serial.log")
         self.socket_path = os.path.join(BUILD, f"{name}-monitor.sock")
@@ -106,6 +132,28 @@ class QemuSession:
         with open(self.serial_log, "r", errors="replace") as handle:
             return handle.read()
 
+    def read_vga_text(self) -> list[str]:
+        """Dump the VGA text buffer via the monitor and return 25 stripped rows."""
+        dump = f"{self.name}-vga.bin"
+        path = os.path.join(BUILD, dump)
+        if os.path.exists(path):
+            os.unlink(path)
+
+        self.monitor.cmd(f"pmemsave 0x{VGA_BASE:x} {VGA_COLS * VGA_ROWS * 2} {dump}")
+
+        deadline = time.time() + 5.0
+        while not os.path.exists(path) and time.time() < deadline:
+            time.sleep(0.05)
+
+        with open(path, "rb") as handle:
+            raw = handle.read(VGA_COLS * VGA_ROWS * 2)
+
+        rows = []
+        for row in range(VGA_ROWS):
+            chars = [chr(raw[(row * VGA_COLS + col) * 2]) for col in range(VGA_COLS)]
+            rows.append("".join(chars).rstrip())
+        return rows
+
     def wait_for_serial(self, needle: str, timeout: float = 45.0) -> str:
         deadline = time.time() + timeout
         while time.time() < deadline:
@@ -117,18 +165,20 @@ class QemuSession:
             time.sleep(0.25)
         return self.serial_text()
 
-    def send_keys(self, *keys: str, delay: float = 0.09) -> None:
+    def send_keys(self, *keys: str, delay: float = 0.09,
+                  hold: float | None = None) -> None:
         for key in keys:
-            self.monitor.cmd(f"sendkey {key}")
+            if hold is None:
+                self.monitor.cmd(f"sendkey {key}")
+            else:
+                self.monitor.cmd(f"sendkey {key} {int(hold * 1000)}")
             time.sleep(delay)
 
-    def send_key_sequence(self, sequence: str, delay: float = 0.09) -> None:
-        """Type plain text using QEMU key names for letters, digits and space."""
+    def send_key_sequence(self, sequence: str, delay: float = 0.09,
+                          hold: float | None = None) -> None:
+        """Type text using QEMU key names for letters, digits and punctuation."""
         for char in sequence:
-            if char == " ":
-                self.send_keys("spc", delay=delay)
-            else:
-                self.send_keys(char, delay=delay)
+            self.send_keys(key_for(char), delay=delay, hold=hold)
 
     def close(self) -> None:
         if self._monitor is not None:

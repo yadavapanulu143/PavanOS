@@ -33,7 +33,7 @@ HOST_CFLAGS := -std=gnu11 -O2 -Wall -Wextra -Werror -Ikernel/include
 TEST_BIN    := $(BUILD)/tests
 
 .PHONY: all kernel iso run run-serial run-vnc debug verify verify-keyboard \
-        fault-iso verify-faults test test-host test-qemu clean
+        verify-shell fault-iso verify-faults test test-host test-qemu clean
 
 all: kernel
 
@@ -84,6 +84,9 @@ verify: $(ISO)
 verify-keyboard: $(ISO)
 	python3 scripts/verify-keyboard.py $(ISO)
 
+verify-shell: $(ISO)
+	python3 scripts/verify-shell.py $(ISO)
+
 # Fault-injection builds: 3 = breakpoint, 14 = page fault on an unmapped address.
 fault-iso:
 	$(MAKE) BUILD=$(BUILD)/fault EXTRA_CFLAGS=-DPAVANOS_FAULT_TEST=3 iso
@@ -94,11 +97,12 @@ verify-faults: fault-iso
 
 test: test-host test-qemu
 
-test-host: $(TEST_BIN)/test_kb_translate $(TEST_BIN)/test_char_queue
-	@echo "== host: scancode translation"
-	@$(TEST_BIN)/test_kb_translate
-	@echo "== host: character queue"
-	@$(TEST_BIN)/test_char_queue
+HOST_TESTS := $(TEST_BIN)/test_kb_translate $(TEST_BIN)/test_char_queue \
+              $(TEST_BIN)/test_shell_parse $(TEST_BIN)/test_path \
+              $(TEST_BIN)/test_memfs
+
+test-host: $(HOST_TESTS)
+	@for test in $(HOST_TESTS); do echo "== $$test"; $$test || exit 1; done
 
 $(TEST_BIN)/test_kb_translate: tests/host/test_kb_translate.c kernel/drivers/kb_translate.c
 	@mkdir -p $(dir $@)
@@ -108,9 +112,23 @@ $(TEST_BIN)/test_char_queue: tests/host/test_char_queue.c kernel/lib/char_queue.
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
 
+$(TEST_BIN)/test_shell_parse: tests/host/test_shell_parse.c kernel/lib/shell_parse.c
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
+
+$(TEST_BIN)/test_path: tests/host/test_path.c kernel/lib/path.c kernel/lib/ascii.c
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
+
+$(TEST_BIN)/test_memfs: tests/host/test_memfs.c kernel/fs/memfs.c kernel/fs/vfs.c \
+                        kernel/lib/ascii.c
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
+
 test-qemu: $(ISO)
 	python3 scripts/verify-boot.py $(ISO)
 	python3 scripts/verify-keyboard.py $(ISO)
+	python3 scripts/verify-shell.py $(ISO)
 	$(MAKE) fault-iso
 	python3 scripts/verify-faults.py $(BUILD)/fault/pavanos.iso $(BUILD)/fault-pf/pavanos.iso
 
