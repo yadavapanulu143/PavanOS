@@ -1,0 +1,26 @@
+# Build artifacts
+build/
+*.o
+*.elf
+*.iso
+*.bin
+*.img
+*.map
+
+# QEMU / test artifacts
+*.log
+*.ppm
+*.png
+*.sock
+
+# Editor / OS noise
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+
+# Python
+__pycache__/
+*.pyc
+.venv/
