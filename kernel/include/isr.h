@@ -1,6 +1,7 @@
 #ifndef PAVANOS_ISR_H
 #define PAVANOS_ISR_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 /*
@@ -23,11 +24,21 @@ struct interrupt_frame {
 
 typedef void (*irq_handler_fn)(void);
 
+/*
+ * Page fault hook. Return true when the handler resolved the fault (for
+ * example by backing a demand-paged page), in which case the faulting
+ * instruction is retried. Return false to let the kernel panic.
+ */
+typedef bool (*page_fault_hook_fn)(uint64_t address, uint64_t error_code);
+
 /* Install the IDT with all exception and IRQ gates, then load it. */
 void isr_init(void);
 
 /* Register a handler for a hardware IRQ line (0-15). */
 void irq_register(uint8_t irq, irq_handler_fn handler);
+
+/* Install the handler consulted before a page fault panics the kernel. */
+void isr_set_page_fault_hook(page_fault_hook_fn hook);
 
 /* Called from assembly for every exception and IRQ. */
 void interrupt_dispatch(struct interrupt_frame *frame);

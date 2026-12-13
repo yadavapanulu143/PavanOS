@@ -4,11 +4,14 @@ An independent x86-64 operating system with its own kernel, its own persistent
 file system and a Windows CMD-style command shell. No GUI: the system is
 text-only, using VGA text mode and a serial console for output.
 
-**Current milestone (4): disk I/O and a persistent file system.** GRUB loads the
-kernel through Multiboot 1, the boot stub switches to 64-bit long mode, the
-kernel installs its own IDT, remaps the PIC, services the PS/2 keyboard on IRQ1,
-drives an ATA disk with polled PIO, mounts PavanFS from that disk, and starts the
-shell on top of it.
+**Current milestone (5): physical and virtual memory management.** GRUB loads
+the kernel through Multiboot 1, the boot stub switches to 64-bit long mode with a
+4 GiB identity map and a direct map, the kernel installs its own IDT, remaps the
+PIC, services the PS/2 keyboard on IRQ1, builds a physical page allocator from
+the firmware memory map, installs a paging layer with guarded map/unmap
+windows, starts a growable kernel heap with `kmalloc`/`kfree`, and provides
+DMA-safe buffers for the USB host controllers that come next. The ATA disk and
+PavanFS from milestone 4 still run on top of it.
 
 ```
 PAVANOS
@@ -17,6 +20,9 @@ Kernel: Running
 Architecture: x86_64
 Interrupts: enabled
 Keyboard: ready
+Memory: 255 MiB usable, 65407 pages of 4 KiB, 65177 free
+Paging: 4 KiB pages, 4 windows, NX enabled
+Heap: 68 KiB mapped, 68 KiB free
 Disk: ATA PIO QEMU HARDDISK, 32768 sectors (16384 KiB)
 Filesystem: PavanFS, 16370 KiB free of 16371 KiB
 C:\>
@@ -46,6 +52,7 @@ make iso         # build build/pavanos.iso (GRUB El Torito image)
 make disk        # create build/disk.img (16 MiB raw image, zeroed)
 make run-disk    # boot with the disk attached (curses + serial)
 make run         # boot without a disk (in-memory fallback file system)
+make verify-memory  # boot and exercise the memory subsystem
 make clean       # remove build/
 ```
 
@@ -65,6 +72,184 @@ hello disk
 ```
 
 Reboot with the same image and `type test.txt` still prints `hello disk`.
+
+## Memory management
+
+### Boot-time address space
+
+The boot stub builds two 2 MiB-page mappings before `kmain` runs:
+
+| PML4 slot | Virtual range | Purpose |
+|---|---|---|
+| 0 | `0x0000000000000000` - `0x00000000FFFFFFFF` | identity map of the first 4 GiB: kernel, VGA, stacks, every page the allocator hands out |
+| 256 | `0xFFFF800000000000` - `0xFFFF8000FFFFFFFF` | direct map of the same 4 GiB, so `phys_to_virt(p)` works for any physical page |
+
+Both use 2 MiB pages (four 1 GiB page directories), so the kernel costs 16 KiB of
+page tables for 4 GiB of reachable memory. Everything else lives in four
+dedicated windows:
+
+| Window | Base | Size | Policy |
+|---|---|---|---|
+| `heap` | `0xFFFFA00000000000` | 256 MiB | map only; pages are never unmapped |
+| `dma` | `0xFFFFB00000000000` | 128 MiB | map + unmap, cache disabled |
+| `mmio` | `0xFFFFC00000000000` | 256 MiB | map + unmap, cache disabled |
+| `test` | `0xFFFFD00000000000` | 128 MiB | map + unmap + demand paging |
+
+`kmain` brings the subsystem up in a fixed order: `pmm_init()` (physical pages),
+`vmm_init()` (paging windows and guards), `kheap_init()` (kernel heap),
+`dma_init()`, then `isr_set_page_fault_hook(vmm_handle_page_fault)`.
+
+### Physical memory manager
+
+Three layers, each testable on its own:
+
+| File | Responsibility |
+|---|---|
+| `kernel/lib/memmap.c` | validate and normalise the Multiboot memory map |
+| `kernel/lib/physmap.c` | bitmap page allocator, no dependencies at all |
+| `kernel/mm/pmm.c` | kernel policy: which pages are reserved, zeroing, statistics |
+
+`memmap_parse()` walks the packed Multiboot 1 entries (variable `size`, no
+ordering), rejects entries whose size or stride does not fit the buffer, drops
+anything at or above 4 GiB (the kernel cannot address it), clamps a region that
+straddles the boundary, sorts by base address and merges neighbours that
+describe the same kind of memory. A loader without a memory map falls back to
+`mem_lower`/`mem_upper`; a corrupt map that yields no usable entry also falls
+back but keeps a `bad_entries` flag for diagnostics.
+
+`physmap` keeps one bit per 4 KiB page (1 = used) in a bitmap owned by the
+caller:
+
+```c
+int physmap_alloc(struct physmap *map, uint64_t count, uint64_t *first_page);
+int physmap_alloc_aligned(struct physmap *map, uint64_t count, uint64_t align,
+                          uint64_t *first_page);
+int physmap_alloc_below(struct physmap *map, uint64_t count, uint64_t limit,
+                        uint64_t *first_page);
+int physmap_free(struct physmap *map, uint64_t first, uint64_t count);
+```
+
+Allocation is first fit over runs of free pages, so a request for *n* contiguous
+pages is satisfied in one pass; alignment must be a power of two. `free` checks
+the whole range before clearing any bit, so a double free is rejected as a unit
+and counted (`double_frees`) instead of corrupting the bitmap. The kernel keeps
+a 128 KiB bitmap in `.bss`, enough for 1 M pages (4 GiB).
+
+`pmm_init()` starts with every page reserved, releases the usable regions, then
+reserves, in this order:
+
+| Region | Why |
+|---|---|
+| `0x0` - `0xFFFFF` (1 MiB) | real-mode IVT, BDA, EBDA, option ROMs, VGA text buffer |
+| kernel image (`__kernel_start` - `__kernel_end`) | `.text`, `.rodata`, `.data`, `.bss`: boot page tables, the 16 KiB boot stack, the PMM bitmap, every static buffer |
+| Multiboot info structure, memory map, command line, boot loader name | the loader wrote them; `kmain` still reads them |
+| Multiboot modules | if GRUB ever loads one |
+| page tables allocated later | they come from the PMM, so they are accounted automatically |
+| `pmm_reserve(phys, len, name)` | explicit reservations for hardware the kernel knows about (MMIO, ACPI) |
+
+Every page handed out is zeroed before it is returned, so a caller can never
+observe firmware or previous-owner data. Allocation failures return `NULL`;
+nothing in the PMM aborts or panics.
+
+### Virtual memory manager
+
+`kernel/mm/vmm.c` walks and edits page tables with 4 KiB granularity:
+
+```c
+int vmm_map(struct vmm_space *space, uint64_t virt, uint64_t phys, uint64_t flags);
+int vmm_unmap(struct vmm_space *space, uint64_t virt);
+int vmm_translate(struct vmm_space *space, uint64_t virt, uint64_t *phys);
+int vmm_map_range(...);  int vmm_unmap_range(...);
+```
+
+Flags cover present/writable/user/global, `PCD`/`PWT` for device memory and `NX`
+(the kernel enables `EFER.NXE` at boot). Missing intermediate tables are
+allocated from the PMM and zeroed on demand; a large-page entry is reported as
+an error instead of being silently split. `vmm_translate()` understands 2 MiB
+and 1 GiB entries, so it also resolves addresses in the boot identity map.
+
+Safety is structural rather than advisory. Before touching a page table entry,
+`vmm_map()`/`vmm_unmap()` require all of:
+
+1. the virtual address is page aligned,
+2. the address is inside a window that has the matching capability
+   (`heap` cannot unmap, `dma`/`mmio`/`test` can),
+3. the address is not inside a protected range (`low memory`, `kernel image`,
+   `direct map`, `identity map`).
+
+Anything else returns `VMM_EPERM` and increments the `refused` counter. Because
+the windows start at PML4 slot 320 and the boot mappings are slots 0 and 256,
+a driver bug simply cannot unmap the kernel, the boot page tables or the direct
+map.
+
+`vmm_map_mmio(phys, size, &virt)` reserves an uncached window range, maps the
+device registers with `PCD|PWT|NX` and returns a pointer to the exact register
+address; `vmm_unmap_area()` releases both the mapping and the range.
+
+`vmm_lazy_alloc(pages, &base)` reserves virtual space without backing it. The
+first touch faults, `vmm_handle_page_fault()` allocates a zeroed page, maps it
+and returns `true`, and the CPU retries the faulting instruction. A fault
+anywhere else returns `false`, so the kernel still panics with `CR2` as before.
+`vmm_lazy_release()` unmaps and frees the whole range again.
+
+### Kernel heap
+
+`kernel/lib/heap.c` is a boundary-tag allocator with 32-byte headers and 16-byte
+payload alignment; `kernel/mm/kheap.c` instantiates it inside the heap window:
+
+```c
+void *kmalloc(size_t size);            void kfree(void *pointer);
+void *kzalloc(size_t size);            void *kmalloc_aligned(size_t size, size_t align);
+```
+
+- First fit over an address-ordered block list, split on allocation, immediate
+  coalescing on free, so a long run of allocations cannot fragment the arena.
+- The arena starts at 64 KiB and grows through a callback that maps fresh pages
+  at `base + size`; `heap_reserve()` grows it explicitly.
+- `kmalloc_aligned()` splits an unaligned prefix into a free block so the
+  payload lands exactly on the requested power-of-two boundary.
+- Overflow checks: `size > max`, `size + header` overflow, `calloc` count × size
+  overflow, and non-power-of-two alignments are all rejected with `NULL`.
+- `kfree()` validates the pointer (inside the arena, valid header, not already
+  free) and counts bad frees instead of corrupting the list.
+- `heap_validate()` walks the list and reports broken links, adjacent free
+  blocks and size mismatches; `MEM` and `MEMTEST` both use it.
+
+### DMA memory for USB controllers
+
+`kernel/mm/dma.c` packages the three things a host controller needs: physical
+contiguity, alignment and cache behaviour.
+
+```c
+struct dma_buffer {
+    void *virt;      /* uncached kernel mapping                     */
+    uint64_t phys;   /* physical address handed to the controller   */
+    uint64_t size;   /* rounded up to whole pages                   */
+    uint64_t align;
+    uint32_t pages;
+    bool in_use;
+};
+
+int dma_alloc(uint64_t size, uint64_t align, struct dma_buffer *out);
+int dma_free(struct dma_buffer *buffer);
+uint64_t dma_virt_to_phys(const void *virt);
+```
+
+`dma_alloc()` reserves physically contiguous pages with the requested alignment
+(8 bytes to 64 KiB, power of two), maps them `PCD|PWT|NX` in the DMA window,
+zeroes them so a device never reads stale memory, and reports both addresses.
+`dma_free()` unmaps the range, returns the pages and clears the descriptor, so a
+double free is detected. Every failure path unwinds what it allocated.
+
+### Diagnostics
+
+| Command | Output |
+|---|---|
+| `MEM` | usable/free/used pages, largest run, allocation counters, memory map source, mapped pages, page-table pages, refusals, resolved faults, heap blocks and fragmentation, DMA buffers, the four windows with their capabilities, and every reserved region |
+| `MEMTEST [pages]` | in-guest self test: page allocation with patterns and zeroing, 32-page contiguous and 64 KiB aligned allocation, heap allocate/free/reuse/coalesce, aligned heap allocation, virtual map/translate/unmap with guard refusals, demand paging, DMA buffers, then a leak check that accounts for page tables and heap growth |
+
+`MEMTEST` runs against the real allocators, verifies every byte it writes, and
+checks that physical memory returns to its starting state.
 
 ## Storage stack
 
@@ -198,6 +383,8 @@ kernel.
 | `DIR [path]` | Lists `.`, `..`, directories (`<DIR>`) and files with sizes, then file/dir/byte counts and free space |
 | `CD [path]` | Prints `C:` plus the current directory, or changes directory (`..`, `\`, `C:\DOCS`) |
 | `MD path` | Creates one directory (the parent must exist) |
+| `MEM` | Prints the physical, paging, heap, DMA, window and reservation report |
+| `MEMTEST [pages]` | Runs the in-guest memory self test (default 200 pages) |
 | `RD path` | Removes an empty directory; refuses the current directory and its ancestors |
 | `TYPE file` | Prints a text file |
 | `COPY src [dst]` | Copies a file; an existing destination file is overwritten, a destination directory receives a copy with the source name |
@@ -209,7 +396,7 @@ kernel.
 | `ECHO text >> file` | Appends to a file |
 | `FORMAT C:` | Formats the disk after a `Y/N` confirmation |
 | `CHKDSK` | Runs the full PavanFS consistency scan and prints the volume summary |
-| `VER` | Prints `PavanOS [Version 0.4.0]` |
+| `VER` | Prints `PavanOS [Version 0.5.0]` |
 | `EXIT` | Leaves the interpreter and idles the kernel |
 
 Error messages follow CMD: `The system cannot find the file specified.`,
@@ -228,16 +415,18 @@ make verify           # boot banner on VGA + COM1, screenshot, i8042 present
 make verify-keyboard  # injects keystrokes, replays the echoed lines
 make verify-shell     # drives every shell command against the memfs fallback
 make verify-disk      # ATA + PavanFS: format, file operations, reboot, corruption
+make verify-memory    # PMM/VMM/heap/DMA: boot report, MEM, MEMTEST, stress, leaks
 make verify-faults    # fault-injection builds must report and halt, not reboot
 ```
 
 | Target | Coverage |
 |---|---|
-| `test-host` | 3617 checks: keyboard translation, ring buffer, tokenizer (including `>`/`>>`), path resolution, memfs, block layer bounds/errors, and PavanFS format/mount/file/dir/rename/move/disk-full/inode-exhaustion/corruption/persistence |
+| `test-host` | 16281 checks: keyboard translation, ring buffer, tokenizer (including `>`/`>>`), path resolution, memfs, block layer bounds/errors, PavanFS format/mount/file/dir/rename/move/disk-full/inode-exhaustion/corruption/persistence, memory map parsing (unsorted, padded, truncated, corrupt, >4 GiB, fallback), bitmap allocation (first fit, alignment, exhaustion, double free, largest run), virtual range allocation (coalescing, 2000-step randomised alloc/free), and the heap (coalescing, growth, exhaustion, alignment, corruption detection, 4000-step randomised alloc/free) |
 | `verify` | Serial banner, VGA text buffer via `pmemsave`, screen dump, PS/2 controller |
 | `verify-keyboard` | QEMU `sendkey` scancodes replayed from the COM1 echo |
 | `verify-shell` | 31 checks against the in-memory backend: prompt, help, all commands, quoting, errors, `CLS` verified in the VGA buffer, `EXIT` |
 | `verify-disk` | 45 checks over three boots of one raw image: ATA detection, unformatted volume, `FORMAT`, file create/read/append/copy/rename/delete/move, directory create/remove, CMD error messages, `CHKDSK`, reboot persistence, read-only session leaves the image byte-identical, corrupted superblock detected and recovered |
+| `verify-memory` | 30 checks: boot memory/paging/heap lines, `MEM` sections and windows, every `MEMTEST` stage, repeated runs leak nothing, 1000-page stress run, rejected parameters, and PavanFS still consistent afterwards (disposable 16 MiB image) |
 | `verify-faults` | `#BP` and `#PF` dumps with `CR2`, halting instead of rebooting |
 
 Disk test artifacts: `build/disk-test.img` plus the per-boot serial logs
@@ -251,33 +440,47 @@ boot/
   link.ld       ELF64 linker script (1 MiB load address, R-X/R--/RW segments)
   grub.cfg      GRUB menu entry that loads /boot/kernel.elf
 kernel/
-  kmain.c       console, IDT, PIC, keyboard, ATA probe, PavanFS mount, shell
+  kmain.c       console, IDT, PIC, keyboard, memory init, ATA probe,
+                PavanFS mount, shell
   include/      io.h, vga.h, serial.h, console.h, kstring.h, version.h,
                 idt.h, isr.h, pic.h, keyboard.h, kb_translate.h, char_queue.h,
                 shell.h, shell_cmds.h, shell_parse.h, path.h, ascii.h,
-                block.h, ata.h, vfs.h, vfs_backend.h, pfs.h, memfs.h
+                block.h, ata.h, vfs.h, vfs_backend.h, pfs.h, memfs.h,
+                multiboot.h, memmap.h, physmap.h, pmm.h, vmm.h, vrange.h,
+                heap.h, kheap.h, dma.h
   arch/x86_64/  idt.c, isr_stubs.S, isr.c, pic.c
   drivers/      vga.c, serial.c, keyboard.c, kb_translate.c, ata.c
   fs/           block.c (registry), vfs.c (dispatch + paths), pfs.c, memfs.c
-  shell/        shell.c (prompt + line editor), shell_cmds.c (commands)
+  mm/           pmm.c (physical policy), vmm.c (paging windows), kheap.c
+                (kernel heap), dma.c (DMA buffers)
+  shell/        shell.c (prompt + line editor), shell_cmds.c (commands),
+                shell_mem.c (MEM, MEMTEST)
   lib/          console.c, kstring.c, ascii.c, path.c, shell_parse.c,
-                char_queue.c
+                char_queue.c, memmap.c, physmap.c, vrange.c, heap.c
 tests/host/     test_kb_translate, test_char_queue, test_shell_parse,
-                test_path, test_memfs, test_block, test_pfs
+                test_path, test_memfs, test_block, test_pfs, test_memmap,
+                test_physmap, test_vrange, test_heap
 scripts/        qemu_harness.py, verify-boot.py, verify-keyboard.py,
-                verify-shell.py, verify-disk.py, verify-faults.py
+                verify-shell.py, verify-disk.py, verify-memory.py,
+                verify-faults.py
 ```
 
 ## Boot flow
 
 1. GRUB reads the Multiboot 1 header and loads the segments, then jumps to
    `_start` in 32-bit protected mode.
-2. `_start` zeroes `.bss`, builds PML4/PDPT/PD with 512 2 MiB pages identity
-   mapping the first 1 GiB, sets `CR4.PAE`, `CR3`, `EFER.LME` and `CR0.PG`.
+2. `_start` zeroes `.bss`, builds PML4[0] (identity map) and PML4[256] (direct
+   map at `0xFFFF800000000000`), each backed by four 1 GiB page directories of
+   2 MiB pages covering the first 4 GiB, then sets `CR4.PAE`, `CR3`, `EFER.LME`
+   and `CR0.PG`.
 3. A far jump loads the 64-bit code segment; the stub passes the Multiboot magic
    and info pointer to `kmain`.
 4. `kmain` initialises the console, IDT, PIC and keyboard, enables interrupts,
-   probes the ATA disk, mounts PavanFS (or falls back to memfs) and runs the
+   then builds the memory subsystem: `pmm_init()` (bitmap from the Multiboot
+   map, kernel/low memory/loader structures reserved), `vmm_init()` (windows,
+   NX, protected ranges), `kheap_init()` (64 KiB heap that grows on demand),
+   `dma_init()`, and installs the page-fault hook.
+5. It probes the ATA disk, mounts PavanFS (or falls back to memfs) and runs the
    shell.
 
 ## Interrupt architecture
@@ -298,6 +501,97 @@ space, Enter, Backspace, Tab. `kb_translate()` is a pure function so it is unit
 tested on the host. Characters go through a 256-byte ring buffer filled from
 IRQ1; the shell consumes them with `keyboard_read_char()`.
 
+## Live USB architecture (planned)
+
+The long-term goal is a bootable PavanOS pendrive: boot from USB, run without
+installing anything, leave the internal Windows disk untouched, and keep files on
+the pendrive across reboots. Nothing in this milestone touches real hardware;
+milestone 5 only makes sure the memory architecture can support it.
+
+### What exists today
+
+```
+BIOS/UEFI -> GRUB (El Torito ISO) -> Multiboot 1 -> boot/boot.S -> kmain
+disk: ATA PIO primary master (LBA28) -> block.h -> PavanFS
+```
+
+### BIOS boot from USB
+
+A BIOS firmware treats the pendrive as `INT 13h` drive `0x80` (hard disk) or as
+a superfloppy. Two viable images:
+
+1. **Hybrid ISO** - `grub-mkrescue` already emits an El Torito image with an
+   `isohybrid` MBR, so the same file can be written to a pendrive with `dd` and
+   booted by BIOS firmware. This needs no kernel change at all.
+2. **USB image with an MBR** - one active partition, GRUB `boot.img` in the MBR,
+   `core.img` in the post-MBR gap, `/boot/grub` plus `/boot/kernel.elf` in the
+   partition. This is the layout to build once USB mass storage works, because
+   it can also hold the persistent PavanFS volume.
+
+The kernel side is ready for both: it loads at 1 MiB, needs no BIOS calls after
+`kmain` starts, and reads the whole memory map from Multiboot 1. The Multiboot
+`boot_device` field (currently unused) identifies the BIOS drive the kernel was
+loaded from, which is how the kernel will know which device holds the volume.
+
+### UEFI boot from USB
+
+UEFI firmware has no BIOS disk services: it reads a FAT32 EFI System Partition
+and runs `\EFI\BOOT\BOOTX64.EFI`. Two options, in order of effort:
+
+1. **GRUB EFI + Multiboot2** - ship `BOOTX64.EFI` (GRUB), `grubx64.efi` and a
+   `grub.cfg` with `multiboot2 /boot/kernel.elf`. This needs a Multiboot2 header
+   in the kernel and a Multiboot2 info parser. The memory-map parser is already
+   written against a normalised `struct memmap`, so Multiboot2 becomes another
+   front end that fills the same structure.
+2. **A native UEFI loader** - a small `BOOTX64.EFI` that opens
+   `\boot\kernel.elf` through the Simple File System protocol, reads it into
+   `AllocatePages` memory, calls `ExitBootServices`, installs identity page
+   tables and jumps to `kmain`. The UEFI memory map maps directly onto
+   `struct memmap` (`EFI_CONVENTIONAL_MEMORY` -> available, everything else ->
+   reserved), and `pmm_init()` needs a variant that takes that array instead of
+   a Multiboot structure.
+
+### USB storage
+
+The pendrive is a USB mass storage device behind an xHCI (USB 3) or EHCI (USB 2)
+controller, not an IDE disk. The driver work that follows milestone 5:
+
+1. **PCI enumeration** - find the controller, read its BARs.
+2. **Register access** - `vmm_map_mmio(bar, size, &regs)` gives an uncached
+   mapping; the identity map is cacheable and must not be used for registers.
+3. **Controller memory** - xHCI needs a device context base array, a command
+   ring, event ring and segment table, all page aligned, physically contiguous
+   and reachable by the controller: `dma_alloc(size, 64)` for every one of them.
+4. **USB mass storage** - bulk-only transport (CBW/CSW) with SCSI `READ(10)` and
+   `WRITE(10)`, or UAS for USB 3 devices; transfer buffers come from
+   `dma_alloc()`, and their physical addresses are what the controller gets.
+5. **Block device** - the driver registers a `struct block_device`, so PavanFS
+   mounts the pendrive with no file-system change at all.
+6. **Boot device selection** - mount the volume on the device the kernel booted
+   from (Multiboot `boot_device`, or the EFI device path), and never probe or
+   write the internal ATA disk unless the user explicitly targets it.
+
+What milestone 5 already provides for this:
+
+| Requirement | Facility |
+|---|---|
+| physically contiguous memory | `pmm_alloc_pages()` / `pmm_alloc_pages_aligned()` |
+| correctly aligned DMA buffers | `dma_alloc(size, align)`, 8 B - 64 KiB |
+| physical address translation | `vmm_translate()`, `dma_virt_to_phys()`, direct map |
+| reserved memory regions | `pmm_reserve()`, `pmm_reserved_regions()` |
+| safe allocate/release | `dma_alloc()`/`dma_free()`, unwinding failure paths, stats |
+| MMIO windows | `vmm_map_mmio()` with `PCD`/`PWT` |
+| cache discipline | uncached mappings plus explicit `block_flush()` |
+
+### Persistence and safety
+
+PavanFS already writes through and flushes, so a pendrive volume survives an
+unclean unplug the same way it survives `Ctrl+C` in QEMU. The remaining work is
+identifying the boot device, binding the USB driver to it, and keeping every
+write on that device. All development stays in QEMU, with
+`-device qemu-xhci -drive if=none,id=usb0 -device usb-storage,drive=usb0`, so no
+real disk is ever written by the test suite.
+
 ## Known limitations
 
 - One IDE channel, one master drive, LBA28 only; no slave, no secondary bus, no
@@ -314,8 +608,18 @@ IRQ1; the shell consumes them with `keyboard_read_char()`.
 - `COPY`/`MOVE` overwrite an existing destination file without asking.
 - No write-back cache, so every write costs a disk flush; fine for a shell, slow
   for bulk data.
-- Serial input is still output-only; there is no timer tick, scheduler, memory
-  manager or networking.
+- Memory: one address space for everything (kernel and shell share it), no
+  user mode, no copy-on-write, no swap, no page reclaim, no NUMA. The kernel can
+  address 4 GiB of physical memory (2 MiB boot pages); RAM above that is
+  reported and ignored.
+- Page-table pages and heap pages are never returned to the PMM (the heap grows
+  and keeps its pages), and at most 8 demand-paged regions and 64 free virtual
+  ranges per window can exist at once.
+- `MEMTEST` covers the allocators, not concurrency: there are no locks yet
+  because only the bootstrap CPU runs code (the AP stays in the firmware's halt
+  loop).
+- Serial input is still output-only; there is no timer tick, scheduler or
+  networking, and no USB support yet.
 
 ## Next milestone
 

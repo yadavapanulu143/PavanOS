@@ -13,6 +13,7 @@
 extern void (*isr_stub_table[])(void);
 
 static irq_handler_fn irq_handlers[IRQ_COUNT];
+static page_fault_hook_fn page_fault_hook;
 
 static const char *const exception_names[EXCEPTION_COUNT] = {
     "Divide Error",                    /* 0  */
@@ -89,6 +90,11 @@ void isr_init(void)
     idt_load();
 }
 
+void isr_set_page_fault_hook(page_fault_hook_fn hook)
+{
+    page_fault_hook = hook;
+}
+
 void irq_register(uint8_t irq, irq_handler_fn handler)
 {
     if (irq < IRQ_COUNT)
@@ -98,6 +104,10 @@ void irq_register(uint8_t irq, irq_handler_fn handler)
 void interrupt_dispatch(struct interrupt_frame *frame)
 {
     if (frame->vector < EXCEPTION_COUNT) {
+        if (frame->vector == 14 && page_fault_hook != 0 &&
+            page_fault_hook(read_cr2(), frame->error_code))
+            return;
+
         exception_panic(frame);
         return;
     }

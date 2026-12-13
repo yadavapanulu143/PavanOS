@@ -14,6 +14,10 @@ struct shell_command {
     int (*handler)(struct shell_state *state, const struct shell_args *args);
 };
 
+/* Memory diagnostics and self test (shell/shell_mem.c). */
+int cmd_mem(struct shell_state *state, const struct shell_args *args);
+int cmd_memtest(struct shell_state *state, const struct shell_args *args);
+
 extern const struct shell_command shell_commands[];
 extern const size_t shell_command_count;
 

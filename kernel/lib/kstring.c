@@ -32,3 +32,13 @@ size_t strlen(const char *text)
 
     return length;
 }
+
+int strcmp(const char *left, const char *right)
+{
+    while (*left != '\0' && *left == *right) {
+        left++;
+        right++;
+    }
+
+    return (int)(unsigned char)*left - (int)(unsigned char)*right;
+}

@@ -12,6 +12,7 @@ PHDRS
 SECTIONS
 {
     . = 1M;
+    __kernel_start = .;
 
     .text : {
         KEEP(*(.multiboot))
@@ -35,6 +36,8 @@ SECTIONS
         . = ALIGN(4K);
         __bss_end = .;
     } :data
+
+    __kernel_end = .;
 
     /DISCARD/ : {
         *(.eh_frame)

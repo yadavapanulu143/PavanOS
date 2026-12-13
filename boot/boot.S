@@ -2,8 +2,19 @@
  * PavanOS boot stub.
  *
  * GRUB loads this ELF64 image through the Multiboot 1 protocol and enters at
- * _start in 32-bit protected mode. This stub zeroes .bss, builds identity page
- * tables, enables long mode and hands control to kmain() in 64-bit mode.
+ * _start in 32-bit protected mode. This stub zeroes .bss, builds page tables,
+ * enables long mode and hands control to kmain() in 64-bit mode.
+ *
+ * Two 2 MiB-page mappings are installed before kmain runs:
+ *
+ *   PML4[0]   identity map of the first 4 GiB (low kernel window, VGA, disk
+ *             buffers, and everything the physical allocator hands out)
+ *   PML4[256] direct map of the same 4 GiB at 0xFFFF800000000000, so any
+ *             physical address can be reached as DIRECT_MAP + phys even after
+ *             the identity map is changed or removed
+ *
+ * The kernel virtual memory manager only ever edits PML4 entries >= 320
+ * (heap, DMA, MMIO and test windows), so these boot mappings stay intact.
  */
 
 .set MB_MAGIC,    0x1BADB002
@@ -47,6 +58,12 @@ pml4:
 pdpt:
     .skip 4096
 pd:
+    .skip 4096                          /* 4 x 1 GiB page directories   */
+pd1:
+    .skip 4096
+pd2:
+    .skip 4096
+pd3:
     .skip 4096
 
 .align 16
@@ -78,31 +95,45 @@ _start:
     mov %esi, mb_info
     mov $stack_top, %esp
 
-    /* PML4[0] -> PDPT */
+    /* PML4[0] -> PDPT: identity map of the first 4 GiB. */
     mov $pml4, %edi
     mov $pdpt, %eax
     or  $0x03, %eax
     mov %eax, (%edi)
     movl $0, 4(%edi)
 
-    /* PDPT[0] -> PD */
-    mov $pdpt, %edi
-    mov $pd, %eax
+    /* PML4[256] -> PDPT: direct map at 0xFFFF800000000000. */
+    mov $pml4, %edi
+    add $(256 * 8), %edi
+    mov $pdpt, %eax
     or  $0x03, %eax
     mov %eax, (%edi)
     movl $0, 4(%edi)
 
-    /* PD: 512 x 2 MiB pages, identity mapping the first 1 GiB */
+    /* PDPT[0..3] -> PD, PD1, PD2, PD3 (four 1 GiB regions). */
+    mov $pdpt, %edi
+    mov $pd, %eax
+    or  $0x03, %eax
+    xor %ecx, %ecx
+2:
+    mov %eax, (%edi)
+    movl $0, 4(%edi)
+    add $4096, %eax
+    add $8, %edi
+    inc %ecx
+    cmp $4, %ecx
+    jne 2b
+
+    /* The four page directories are contiguous: 2048 x 2 MiB pages. */
     mov $pd, %edi
     mov $0x83, %eax                     /* present | writable | 2 MiB */
-    xor %ecx, %ecx
+    mov $2048, %ecx
 1:
     mov %eax, (%edi)
     movl $0, 4(%edi)
     add $0x200000, %eax
     add $8, %edi
-    inc %ecx
-    cmp $512, %ecx
+    dec %ecx
     jne 1b
 
     lgdt gdt64_descriptor

@@ -970,6 +970,8 @@ const struct shell_command shell_commands[] = {
     { "FORMAT", "C:",             "Formats drive C: and destroys all data on it.", cmd_format },
     { "HELP",   "[command]",      "Provides help information for PavanOS commands.", cmd_help },
     { "MD",     "[drive:]path",   "Creates a directory.", cmd_md },
+    { "MEM",    "",               "Displays physical and virtual memory statistics.", cmd_mem },
+    { "MEMTEST", "[pages]",       "Runs the kernel memory self test.", cmd_memtest },
     { "MOVE",   "source destination", "Moves a file or renames a directory.", cmd_move },
     { "RD",     "[drive:]path",   "Removes an empty directory.", cmd_rd },
     { "REN",    "oldname newname", "Renames a file.", cmd_ren },

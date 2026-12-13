@@ -9,22 +9,73 @@
 #include <ata.h>
 #include <block.h>
 #include <console.h>
+#include <dma.h>
+#include <heap.h>
 #include <io.h>
 #include <isr.h>
 #include <keyboard.h>
+#include <kheap.h>
 #include <memfs.h>
+#include <multiboot.h>
 #include <pfs.h>
 #include <pic.h>
+#include <pmm.h>
 #include <shell.h>
 #include <stdint.h>
 #include <vfs.h>
+#include <vmm.h>
 
 #define MULTIBOOT_BOOTLOADER_MAGIC 0x2BADB002u
 
+static void memory_init(uint32_t mb_info)
+{
+    int rc = pmm_init(mb_info);
+
+    if (rc != PMM_OK) {
+        kprintf("Memory: %s\n", pmm_status_string(rc));
+        kprintf("  System halted: the kernel needs the Multiboot memory map.\n");
+        cpu_halt_forever();
+    }
+
+    struct pmm_stats pmm;
+    pmm_get_stats(&pmm);
+
+    kprintf("Memory: %u MiB usable, %u pages of 4 KiB, %u free\n",
+            (unsigned)(pmm.usable_bytes / (1024u * 1024u)),
+            (unsigned)pmm.usable_pages, (unsigned)pmm.free_pages);
+
+    rc = vmm_init();
+
+    if (rc != VMM_OK) {
+        kprintf("Paging: %s\n", vmm_status_string(rc));
+        cpu_halt_forever();
+    }
+
+    isr_set_page_fault_hook(vmm_handle_page_fault);
+
+    struct vmm_stats vm;
+    vmm_get_stats(&vm);
+
+    kprintf("Paging: 4 KiB pages, %u windows, NX %s\n", vm.windows,
+            vm.nx ? "enabled" : "disabled");
+
+    if (kheap_init() != 0) {
+        kprintf("Heap: initialisation failed\n");
+        cpu_halt_forever();
+    }
+
+    struct heap_stats heap;
+    kheap_get_stats(&heap);
+
+    kprintf("Heap: %u KiB mapped, %u KiB free\n",
+            (unsigned)(heap.total_bytes / 1024u),
+            (unsigned)(heap.free_bytes / 1024u));
+
+    dma_init();
+}
+
 void kmain(uint32_t magic, uint32_t mb_info)
 {
-    (void)mb_info;
-
     console_init();
 
     if (magic != MULTIBOOT_BOOTLOADER_MAGIC) {
@@ -46,6 +97,8 @@ void kmain(uint32_t magic, uint32_t mb_info)
 
     kprintf("Interrupts: enabled\n");
     kprintf("Keyboard: ready\n");
+
+    memory_init(mb_info);
 
 #if PAVANOS_FAULT_TEST == 3
     kprintf("Fault test: raising breakpoint\n");
