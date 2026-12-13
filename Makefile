@@ -189,7 +189,7 @@ HOST_TESTS := $(TEST_BIN)/test_kb_translate $(TEST_BIN)/test_char_queue \
 	$(TEST_BIN)/test_memmap $(TEST_BIN)/test_physmap \
 	$(TEST_BIN)/test_vrange $(TEST_BIN)/test_heap \
 	$(TEST_BIN)/test_proc $(TEST_BIN)/test_sched $(TEST_BIN)/test_pit \
-	$(TEST_BIN)/test_pci $(TEST_BIN)/test_usb
+	$(TEST_BIN)/test_pci $(TEST_BIN)/test_usb $(TEST_BIN)/test_volumes
 
 test-host: $(HOST_TESTS)
 	@for test in $(HOST_TESTS); do echo "== $$test"; $$test || exit 1; done
@@ -221,6 +221,12 @@ $(TEST_BIN)/test_block: tests/host/test_block.c kernel/fs/block.c
 
 $(TEST_BIN)/test_pfs: tests/host/test_pfs.c kernel/fs/pfs.c kernel/fs/block.c \
 	kernel/fs/vfs.c kernel/lib/ascii.c
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
+
+$(TEST_BIN)/test_volumes: tests/host/test_volumes.c kernel/fs/volumes.c \
+	kernel/fs/pfs.c kernel/fs/block.c kernel/fs/vfs.c kernel/lib/ascii.c \
+	kernel/lib/kstring.c
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
 

@@ -620,16 +620,11 @@ make usb-image        # build/pavanos-usb.img: hybrid MBR, GRUB BIOS + UEFI, FAT
 make verify-usb-image # boots that image on BIOS and on UEFI (OVMF)
 ```
 
-Writing the image to a stick needs no extra step: `Rufus` accepts
-`build/pavanos-usb.img` as a "DD image" and writes it byte for byte, which
-keeps the MBR, the GRUB core image and the PavanFS partition intact. On a
-BIOS machine the stick boots through `boot.img`/`core.img`; on a UEFI machine
-the firmware runs `\EFI\BOOT\BOOTX64.EFI`, GRUB switches to the graphics
-framebuffer and the kernel draws its console there.
+Writing the image to a stick and booting it: see **Live USB boot** below.
 
 | Target | Coverage |
 |---|---|
-| `test-host` | 17813 checks: keyboard translation, ring buffer, tokenizer (including `>`/`>>`), path resolution, memfs, block layer bounds/errors, PavanFS format/mount/file/dir/rename/move/disk-full/inode-exhaustion/corruption/persistence, memory map parsing (unsorted, padded, truncated, corrupt, >4 GiB, fallback), bitmap allocation (first fit, alignment, exhaustion, double free, largest run), virtual range allocation (coalescing, 2000-step randomised alloc/free), the heap (coalescing, growth, exhaustion, alignment, corruption detection, 4000-step randomised alloc/free), the process table (pid allocation and wraparound, every legal and illegal state transition, slot reuse, name rules, table exhaustion), the scheduler (FIFO queue, three-thread round robin with the fairness bound, slice accounting, sleepers waking on the right tick, blocking, killing queued and running tasks, zombie dedup, preemption lock) the PIT divisor arithmetic, PCI configuration addressing/BAR decoding, and USB descriptor parsing plus the mass storage CBW/CSW/SCSI command set |
+| `test-host` | 17905 checks: keyboard translation, ring buffer, tokenizer (including `>`/`>>`), path resolution, memfs, block layer bounds/errors/partition slices/read-only devices, volume discovery and the Live USB read-only policy (ATA vs USB by bus provenance, MOUNT/FORMAT/direct-write refusal, byte-identical internal disk), PavanFS format/mount/file/dir/rename/move/disk-full/inode-exhaustion/corruption/persistence, memory map parsing (unsorted, padded, truncated, corrupt, >4 GiB, fallback), bitmap allocation (first fit, alignment, exhaustion, double free, largest run), virtual range allocation (coalescing, 2000-step randomised alloc/free), the heap (coalescing, growth, exhaustion, alignment, corruption detection, 4000-step randomised alloc/free), the process table (pid allocation and wraparound, every legal and illegal state transition, slot reuse, name rules, table exhaustion), the scheduler (FIFO queue, three-thread round robin with the fairness bound, slice accounting, sleepers waking on the right tick, blocking, killing queued and running tasks, zombie dedup, preemption lock) the PIT divisor arithmetic, PCI configuration addressing/BAR decoding, and USB descriptor parsing plus the mass storage CBW/CSW/SCSI command set |
 | `verify` | Serial banner, VGA text buffer via `pmemsave`, screen dump, PS/2 controller |
 | `verify-keyboard` | QEMU `sendkey` scancodes replayed from the COM1 echo |
 | `verify-shell` | 31 checks against the in-memory backend: prompt, help, all commands, quoting, errors, `CLS` verified in the VGA buffer, `EXIT` |
@@ -871,6 +866,54 @@ the partition table itself, builds `core.img` with `grub-mkimage`, copies
 `mkfs.vfat`/`mcopy` (mtools reads the file directly), and formats partition 2
 with `scripts/mkfs_pfs.py`.
 
+### Writing the stick with Rufus
+
+1. `make usb-image` and use **`build/pavanos-usb.img`** (64 MiB). That file is
+   the only artifact Rufus needs; do not point Rufus at `build/pavanos.iso`.
+2. In Rufus select that file, the target pendrive, and the **DD image** mode.
+   Rufus usually offers "DD image" automatically for this file; if it asks,
+   choose DD (not ISO). DD mode copies the file byte for byte, which is what
+   keeps the MBR, the GRUB core image, the FAT32 ESP and the PavanFS partition
+   in place.
+3. Start the write. **Every byte on the selected pendrive is erased**, including
+   any other partition on it; Rufus also warns about this.
+
+The image written to the stick contains:
+
+| Region | Size | Contents |
+|---|---|---|
+| Sector 0 | 512 bytes | MBR with GRUB `boot.img` and the partition table |
+| Sectors 1..573 | 292624 bytes | GRUB `core.img` (BIOS boot) |
+| Partition 1 (`usb0p1`, LBA 8192) | 36 MiB FAT32 | ESP: `\EFI\BOOT\BOOTX64.EFI`, `grub/grub.cfg`, `boot/grub-usb.cfg`, kernel, PavanFS image |
+| Partition 2 (`usb0p2`, LBA 81920) | 16 MiB | empty, formatted PavanFS volume, becomes `C:` |
+
+### Booting the stick
+
+* **BIOS/legacy**: open the firmware boot menu (usually `F12`, `F11`, `F9` or
+  `Esc` at power-on) and pick the USB-HDD entry, or set USB-HDD first in the
+  boot order. GRUB starts from `boot.img`/`core.img` in the MBR and hands over
+  Multiboot 1 in VGA text mode.
+* **UEFI**: pick the same pendrive in the UEFI boot menu. The firmware runs
+  `\EFI\BOOT\BOOTX64.EFI`, GRUB switches to a GOP mode and hands over
+  Multiboot 2 with a linear framebuffer, so PavanOS works on UEFI-only laptops
+  without VGA text mode.
+* **Secure Boot must be off.** The EFI binary is unsigned, so firmware with
+  Secure Boot enabled refuses to run it.
+
+`BOOTINFO` and the boot banner report which path ran (`BIOS firmware,
+Multiboot 1` or `UEFI firmware, Multiboot 2`) and which console backend is in
+use (`vga text` or `framebuffer`).
+
+### Persistence
+
+The stick keeps its data between boots: `C:` is partition 2 (`usb0p2`), a
+PavanFS volume, so files written there survive a reboot, and an unclean unplug
+loses nothing that was already written (PavanFS has no write-back cache).
+`FORMAT C:` re-creates it. Partition 1 is the ESP: `MOUNT` lists it as
+`usb/ro` and it is never mounted or written, so the firmware payloads stay
+intact. The PavanFS image also lives in the ESP for the loader, but the shell
+always uses the dedicated partition.
+
 ### UEFI: no VGA text mode
 
 A UEFI machine has no `0xB8000` text buffer, so the console cannot be VGA text
@@ -898,6 +941,15 @@ internal ATA disks are marked read-only before anything can write to them
 internal disk answers `ata0 is read-only: live USB mode never writes to internal
 disks.` Nothing on the host machine's disk is touched, which is the point of a
 live USB.
+
+The flag lives on the block device itself and is inherited by every partition
+slice, so the refusal happens in three places: `MOUNT`/`FORMAT C:` never see
+those volumes as writable, the slice inherits `read_only`, and `block_write()`
+returns `BLOCK_EPERM` before the ATA driver is reached. `DISKS` prints
+`ata0 read-only` and `MOUNT` prints the partitions as `ata/ro`. `test_volumes`
+covers the whole matrix on the host (bus provenance, MOUNT refusal, direct
+block write on device and slice, `pfs_format` refusal, byte-identical image,
+writable USB volume); the QEMU audit repeats it against a real disk image.
 
 `scripts/verify-usb-image.py` boots the image twice with QEMU: as an IDE disk
 with SeaBIOS, and as a stick behind `qemu-xhci` with OVMF; a third UEFI boot

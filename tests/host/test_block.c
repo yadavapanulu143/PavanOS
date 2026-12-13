@@ -140,6 +140,62 @@ int main(void)
     CHECK(strcmp(block_status_string(BLOCK_ETIMEOUT), "device timeout") == 0);
     CHECK(strcmp(block_status_string(-99), "unknown error") == 0);
 
+    /* Partition slices: offset forwarding, bounds, read-only inheritance. */
+    struct block_device parent = dev;
+    parent.name = "parent0";
+    int pindex = block_register(&parent);
+    CHECK(pindex >= 0);
+
+    int slice = block_add_partition(pindex, 4, 8, "parent0p1");
+    CHECK(slice >= 0);
+    CHECK(block_is_partition(slice));
+    CHECK(!block_is_partition(pindex));
+    CHECK(block_device_at(slice)->start_lba == 4);
+    CHECK(block_device_at(slice)->sector_count == 8);
+
+    memset(buffer, 0x77, sizeof(buffer));
+    CHECK(block_write(slice, 1, buffer, 1) == BLOCK_OK);
+    CHECK(storage[(4 + 1) * BLOCK_SECTOR_SIZE] == 0x77);
+    CHECK(storage[1 * BLOCK_SECTOR_SIZE] == 0x5A);
+
+    memset(buffer, 0, sizeof(buffer));
+    CHECK(block_read(slice, 1, buffer, 1) == BLOCK_OK);
+    CHECK(buffer[0] == 0x77);
+
+    /* The slice range is its own, not the parent's. */
+    CHECK(block_read(slice, 8, buffer, 1) == BLOCK_ERANGE);
+    CHECK(block_write(slice, 7, buffer, 2) == BLOCK_ERANGE);
+    CHECK(block_read(slice, 7, buffer, 1) == BLOCK_OK);
+
+    /* Slices must fit inside the parent. */
+    CHECK(block_add_partition(pindex, SECTORS, 1, "bad0") == BLOCK_ERANGE);
+    CHECK(block_add_partition(pindex, 0, SECTORS + 1, "bad1") == BLOCK_ERANGE);
+    CHECK(block_add_partition(pindex, 0, 0, "bad2") == BLOCK_ENODEV);
+    CHECK(block_add_partition(99, 0, 1, "bad3") == BLOCK_ENODEV);
+
+    /* A read-only device refuses writes but still reads. */
+    struct block_device frozen = dev;
+    frozen.name = "frozen0";
+    frozen.read_only = true;
+    int findex = block_register(&frozen);
+    CHECK(findex >= 0);
+    CHECK(block_write(findex, 0, buffer, 1) == BLOCK_EPERM);
+    CHECK(block_read(findex, 0, buffer, 1) == BLOCK_OK);
+    CHECK(strcmp(block_status_string(BLOCK_EPERM), "volume is read-only") == 0);
+
+    /* ... and a slice of a read-only device inherits the restriction. */
+    int frozen_slice = block_add_partition(findex, 2, 4, "frozen0p1");
+    CHECK(frozen_slice >= 0);
+    CHECK(block_device_at(frozen_slice)->read_only == true);
+    CHECK(block_write(frozen_slice, 0, buffer, 1) == BLOCK_EPERM);
+
+    /* Freezing the parent later still protects slices created before it. */
+    int late_slice = block_add_partition(pindex, 0, 2, "parent0p2");
+    CHECK(late_slice >= 0);
+    CHECK(block_device_at(late_slice)->read_only == false);
+    parent.read_only = true;
+    CHECK(block_write(late_slice, 0, buffer, 1) == BLOCK_EPERM);
+
     printf("%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

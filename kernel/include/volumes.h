@@ -68,8 +68,9 @@ int volumes_current(void);
 int volumes_select(int index);
 
 /*
- * Select `index` and mount its PavanFS.  Refuses read-only volumes and
- * volumes without a PavanFS superblock.  Returns 0 on success.
+ * Select `index` and mount its PavanFS.  Refuses read-only volumes.  A volume
+ * without a PavanFS superblock is still selected as C: and reported as
+ * VOLUMES_EFORMAT, so FORMAT C: can prepare it.
  */
 int volumes_mount(int index);
 
