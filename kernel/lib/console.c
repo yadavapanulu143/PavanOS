@@ -35,7 +35,8 @@ void console_clear(void)
     serial_write("\x1b[2J\x1b[H");
 }
 
-static void print_uint(uint64_t value, uint32_t base, int uppercase)
+static void print_uint_padded(uint64_t value, uint32_t base, int uppercase,
+                              uint32_t width, char pad)
 {
     static const char lower_digits[] = "0123456789abcdef";
     static const char upper_digits[] = "0123456789ABCDEF";
@@ -43,18 +44,26 @@ static void print_uint(uint64_t value, uint32_t base, int uppercase)
     char buffer[24];
     size_t used = 0;
 
-    if (value == 0) {
-        console_emit('0');
-        return;
-    }
+    if (value == 0)
+        buffer[used++] = '0';
 
     while (value != 0 && used < sizeof(buffer)) {
         buffer[used++] = digits[value % base];
         value /= base;
     }
 
+    while (used < width) {
+        console_emit(pad);
+        width--;
+    }
+
     while (used > 0)
         console_emit(buffer[--used]);
+}
+
+static void print_uint(uint64_t value, uint32_t base, int uppercase)
+{
+    print_uint_padded(value, base, uppercase, 0, ' ');
 }
 
 void kprintf(const char *fmt, ...)
@@ -75,6 +84,24 @@ void kprintf(const char *fmt, ...)
         }
 
         p++;
+
+        /* Optional field width, with a leading zero meaning zero padding. */
+        char pad = ' ';
+        uint32_t width = 0;
+
+        if (*p == '0') {
+            pad = '0';
+            p++;
+        }
+
+        while (*p >= '0' && *p <= '9') {
+            width = width * 10u + (uint32_t)(*p - '0');
+            p++;
+        }
+
+        if (width > 20)
+            width = 20;
+
         switch (*p) {
         case 's': {
             const char *s = va_arg(args, const char *);
@@ -90,14 +117,16 @@ void kprintf(const char *fmt, ...)
                 console_emit('-');
                 value = -value;
             }
-            print_uint((uint64_t)value, 10, 0);
+            print_uint_padded((uint64_t)value, 10, 0, width, pad);
             break;
         }
         case 'u':
-            print_uint((uint64_t)va_arg(args, unsigned int), 10, 0);
+            print_uint_padded((uint64_t)va_arg(args, unsigned int), 10, 0, width,
+                              pad);
             break;
         case 'x':
-            print_uint((uint64_t)va_arg(args, unsigned int), 16, 0);
+            print_uint_padded((uint64_t)va_arg(args, unsigned int), 16, 0, width,
+                              pad);
             break;
         case 'p':
             console_puts("0x");

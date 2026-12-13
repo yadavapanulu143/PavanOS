@@ -64,6 +64,9 @@ int pfs_format(struct block_device *dev);
 /* Validate the superblock and load the bitmaps. */
 int pfs_mount(struct block_device *dev);
 
+/* Read-only check of the superblock; leaves the mount state untouched. */
+int pfs_probe(struct block_device *dev);
+
 bool pfs_mounted(void);
 uint32_t pfs_free_bytes(void);
 uint32_t pfs_total_bytes(void);

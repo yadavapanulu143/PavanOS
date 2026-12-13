@@ -48,6 +48,12 @@ sudo apt-get install -y --no-install-recommends \
 `truncate` is the fallback. No cross-compiler is required: the host `gcc` targets
 `x86_64-linux-gnu` and is used in freestanding mode.
 
+The USB tests need a QEMU that provides `qemu-xhci` and `usb-storage`:
+
+```bash
+qemu-system-x86_64 -device help | grep -E 'qemu-xhci|usb-storage'
+```
+
 ## Build and run
 
 ```bash
@@ -55,6 +61,7 @@ make             # build build/kernel.elf (validates the Multiboot header)
 make iso         # build build/pavanos.iso (GRUB El Torito image)
 make disk        # create build/disk.img (16 MiB raw image, zeroed)
 make run-disk    # boot with the disk attached (curses + serial)
+make run-usb     # boot with an emulated xHCI controller and a 16 MiB stick
 make run         # boot without a disk (in-memory fallback file system)
 make verify-memory  # boot and exercise the memory subsystem
 make clean       # remove build/
@@ -580,7 +587,11 @@ kernel.
 | `ECHO text >> file` | Appends to a file |
 | `FORMAT C:` | Formats the disk after a `Y/N` confirmation |
 | `CHKDSK` | Runs the full PavanFS consistency scan and prints the volume summary |
-| `VER` | Prints `PavanOS [Version 0.6.0]` |
+| `PCI [address]` | Lists PCI devices, or shows one device in detail (`PCI 4`, `PCI 00:04.0`) |
+| `USB [rescan]` | Lists the xHCI controller, the attached devices and the volumes |
+| `USBINFO <n>` | Shows one device: descriptors, endpoints, storage statistics, controller registers |
+| `MOUNT [n]` | Lists the volumes, or mounts volume `n` as drive `C:` |
+| `VER` | Prints `PavanOS [Version 0.7.0]` |
 | `EXIT` | Leaves the interpreter and idles the kernel |
 
 Error messages follow CMD: `The system cannot find the file specified.`,
@@ -601,22 +612,26 @@ make verify-shell     # drives every shell command against the memfs fallback
 make verify-disk      # ATA + PavanFS: format, file operations, reboot, corruption
 make verify-memory    # PMM/VMM/heap/DMA: boot report, MEM, MEMTEST, stress, leaks
 make verify-sched     # scheduler: timer, tasks, blocking, KILL, reaping, stress
+make verify-usb       # xHCI + USB stick: enumeration, FORMAT, files, reboot, MOUNT
 make verify-faults    # fault-injection builds must report and halt, not reboot
 ```
 
 | Target | Coverage |
 |---|---|
-| `test-host` | 17622 checks: keyboard translation, ring buffer, tokenizer (including `>`/`>>`), path resolution, memfs, block layer bounds/errors, PavanFS format/mount/file/dir/rename/move/disk-full/inode-exhaustion/corruption/persistence, memory map parsing (unsorted, padded, truncated, corrupt, >4 GiB, fallback), bitmap allocation (first fit, alignment, exhaustion, double free, largest run), virtual range allocation (coalescing, 2000-step randomised alloc/free), the heap (coalescing, growth, exhaustion, alignment, corruption detection, 4000-step randomised alloc/free), the process table (pid allocation and wraparound, every legal and illegal state transition, slot reuse, name rules, table exhaustion), the scheduler (FIFO queue, three-thread round robin with the fairness bound, slice accounting, sleepers waking on the right tick, blocking, killing queued and running tasks, zombie dedup, preemption lock) and the PIT divisor arithmetic |
+| `test-host` | 17813 checks: keyboard translation, ring buffer, tokenizer (including `>`/`>>`), path resolution, memfs, block layer bounds/errors, PavanFS format/mount/file/dir/rename/move/disk-full/inode-exhaustion/corruption/persistence, memory map parsing (unsorted, padded, truncated, corrupt, >4 GiB, fallback), bitmap allocation (first fit, alignment, exhaustion, double free, largest run), virtual range allocation (coalescing, 2000-step randomised alloc/free), the heap (coalescing, growth, exhaustion, alignment, corruption detection, 4000-step randomised alloc/free), the process table (pid allocation and wraparound, every legal and illegal state transition, slot reuse, name rules, table exhaustion), the scheduler (FIFO queue, three-thread round robin with the fairness bound, slice accounting, sleepers waking on the right tick, blocking, killing queued and running tasks, zombie dedup, preemption lock) the PIT divisor arithmetic, PCI configuration addressing/BAR decoding, and USB descriptor parsing plus the mass storage CBW/CSW/SCSI command set |
 | `verify` | Serial banner, VGA text buffer via `pmemsave`, screen dump, PS/2 controller |
 | `verify-keyboard` | QEMU `sendkey` scancodes replayed from the COM1 echo |
 | `verify-shell` | 31 checks against the in-memory backend: prompt, help, all commands, quoting, errors, `CLS` verified in the VGA buffer, `EXIT` |
 | `verify-disk` | 45 checks over three boots of one raw image: ATA detection, unformatted volume, `FORMAT`, file create/read/append/copy/rename/delete/move, directory create/remove, CMD error messages, `CHKDSK`, reboot persistence, read-only session leaves the image byte-identical, corrupted superblock detected and recovered |
 | `verify-memory` | 30 checks: boot memory/paging/heap lines, `MEM` sections and windows, every `MEMTEST` stage, repeated runs leak nothing, 1000-page stress run, rejected parameters, and PavanFS still consistent afterwards (disposable 16 MiB image) |
 | `verify-sched` | 37 checks: scheduler boot line, `TASKLIST` (idle, main thread, boot stack), `SCHED` counters and a timer that really advances, `START` creating tasks whose tick counts grow, the shell staying responsive next to a busy loop, a blocked sleeper, an exiting task being reaped, `KILL` (running, blocked, idle, main, unknown, non-numeric, usage), stacks returned to the PMM, ABI stack alignment at entry, ten-task create/kill stress with no leak, and `HELP`/`MD`/`MEMTEST`/`VER` still working |
+| `verify-usb` | 36 checks over four boots: xHCI detection, device enumeration, `USB`/`USBINFO` output, `FORMAT` on a stick, `PAVANFS1` superblock on the image, file create/read/copy, `CHKDSK`, reboot persistence, read-only session leaves the image byte-identical, `MOUNT` switching between the ATA disk and the stick, and a controller with no device attached |
 | `verify-faults` | `#BP` and `#PF` dumps with `CR2`, halting instead of rebooting |
 
 Disk test artifacts: `build/disk-test.img` plus the per-boot serial logs
 `build/disk1-serial.log`, `build/disk2-serial.log`, `build/disk3-serial.log`.
+The USB tests use `build/usb-test.img` (stick) and `build/usb-ata-test.img`
+(ATA disk) and never touch a real device.
 
 ## Layout
 
@@ -633,26 +648,33 @@ kernel/
                 shell.h, shell_cmds.h, shell_parse.h, path.h, ascii.h,
                 block.h, ata.h, vfs.h, vfs_backend.h, pfs.h, memfs.h,
                 multiboot.h, memmap.h, physmap.h, pmm.h, vmm.h, vrange.h,
-                heap.h, kheap.h, dma.h, proc.h, sched.h, thread.h, pit.h
-  arch/x86_64/  idt.c, isr_stubs.S, isr.c, pic.c, thread.c (stacks, frames,
-                switch glue), thread_stub.S (thread entry)
-  drivers/      vga.c, serial.c, keyboard.c, kb_translate.c, ata.c, pit.c
+                heap.h, kheap.h, dma.h, proc.h, sched.h, thread.h, pit.h,
+                pci.h, pci_io.h, xhci.h, usb.h, usb_core.h, usb_msc.h,
+                usb_storage.h
+  arch/x86_64/  idt.c, isr_stubs.S, isr.c, pic.c, pci_io.c (0xCF8/0xCFC),
+                thread.c (stacks, frames, switch glue), thread_stub.S
+  drivers/      vga.c, serial.c, keyboard.c, kb_translate.c, ata.c, pit.c,
+                xhci.c (host controller), usb_core.c (enumeration),
+                usb_storage.c (Bulk-Only Transport + SCSI)
   fs/           block.c (registry), vfs.c (dispatch + paths), pfs.c, memfs.c
   mm/           pmm.c (physical policy), vmm.c (paging windows), kheap.c
                 (kernel heap), dma.c (DMA buffers)
   shell/        shell.c (prompt + line editor), shell_cmds.c (commands),
                 shell_mem.c (MEM, MEMTEST), shell_sched.c (TASKLIST, KILL,
-                START, SCHED and the built-in kernel tasks)
+                START, SCHED and the built-in kernel tasks), shell_pci.c (PCI),
+                shell_usb.c (USB, USBINFO, MOUNT)
   lib/          console.c, kstring.c, ascii.c, path.c, shell_parse.c,
                 char_queue.c, memmap.c, physmap.c, vrange.c, heap.c, proc.c
-                (process table), sched.c (round-robin policy)
+                (process table), sched.c (round-robin policy), pci.c (pure
+                config-space logic), usb.c (descriptors), usb_msc.c (BOT/SCSI
+                encoding)
 tests/host/     test_kb_translate, test_char_queue, test_shell_parse,
                 test_path, test_memfs, test_block, test_pfs, test_memmap,
                 test_physmap, test_vrange, test_heap, test_proc, test_sched,
-                test_pit
+                test_pit, test_pci, test_usb
 scripts/        qemu_harness.py, verify-boot.py, verify-keyboard.py,
                 verify-shell.py, verify-disk.py, verify-memory.py,
-                verify-sched.py, verify-faults.py
+                verify-sched.py, verify-usb.py, verify-faults.py
 ```
 
 ## Boot flow
@@ -701,96 +723,143 @@ space, Enter, Backspace, Tab. `kb_translate()` is a pure function so it is unit
 tested on the host. Characters go through a 256-byte ring buffer filled from
 IRQ1; the shell consumes them with `keyboard_read_char()`.
 
-## Live USB architecture (planned)
+## USB host controller and mass storage
 
-The long-term goal is a bootable PavanOS pendrive: boot from USB, run without
-installing anything, leave the internal Windows disk untouched, and keep files on
-the pendrive across reboots. Nothing in this milestone touches real hardware;
-milestone 5 only makes sure the memory architecture can support it.
-
-### What exists today
+Milestone 7 makes a physical pendrive usable: PavanOS finds the USB controller
+on the PCI bus, enumerates the devices behind it, and mounts the PavanFS volume
+on the stick as drive `C:` with the same block layer and file system as the IDE
+disk.
 
 ```
-BIOS/UEFI -> GRUB (El Torito ISO) -> Multiboot 1 -> boot/boot.S -> kmain
-disk: ATA PIO primary master (LBA28) -> block.h -> PavanFS
+PCI scan -> xHCI (MMIO, rings, ports) -> USB enumeration (descriptors)
+        -> Bulk-Only Transport + SCSI (READ(10)/WRITE(10)) -> block.h -> PavanFS
 ```
 
-### BIOS boot from USB
+### PCI enumeration (`kernel/include/pci.h`, `kernel/lib/pci.c`, `kernel/arch/x86_64/pci_io.c`)
 
-A BIOS firmware treats the pendrive as `INT 13h` drive `0x80` (hard disk) or as
-a superfloppy. Two viable images:
+`pci_enumerate()` walks bus 0 (every function of every slot, following the
+multi-function bit) through a `struct pci_bus_ops` backend. The kernel backend
+is the legacy CAM mechanism: write `0x80000000 | bus << 16 | slot << 11 |
+function << 8 | (offset & 0xFC)` to port `0xCF8` and read port `0xCFC`. QEMU's
+`pc` machine has no MMCONFIG window, and CAM works on every PC, so it is used
+unconditionally; `PCI` prints which mechanism is in use.
 
-1. **Hybrid ISO** - `grub-mkrescue` already emits an El Torito image with an
-   `isohybrid` MBR, so the same file can be written to a pendrive with `dd` and
-   booted by BIOS firmware. This needs no kernel change at all.
-2. **USB image with an MBR** - one active partition, GRUB `boot.img` in the MBR,
-   `core.img` in the post-MBR gap, `/boot/grub` plus `/boot/kernel.elf` in the
-   partition. This is the layout to build once USB mass storage works, because
-   it can also hold the persistent PavanFS volume.
+BARs are decoded and sized the standard way: save the register, write all ones,
+read back the mask, restore. A 64-bit memory BAR consumes the next register, an
+I/O BAR keeps its upper 16 bits set to ones, and the size is `~mask + 1`. The
+decoder lives in `kernel/lib/pci.c` with no port I/O, so the host test drives it
+with a fake bus of five devices and checks the IDE BAR `0xC001` really decodes to
+16 bytes.
 
-The kernel side is ready for both: it loads at 1 MiB, needs no BIOS calls after
-`kmain` starts, and reads the whole memory map from Multiboot 1. The Multiboot
-`boot_device` field (currently unused) identifies the BIOS drive the kernel was
-loaded from, which is how the kernel will know which device holds the volume.
+`PCI` lists the tree; `PCI 4` or `PCI 00:04.0` prints one device with its
+command register, interrupt line, every BAR and the xHCI interface name.
 
-### UEFI boot from USB
+### xHCI driver (`kernel/include/xhci.h`, `kernel/drivers/xhci.c`)
 
-UEFI firmware has no BIOS disk services: it reads a FAT32 EFI System Partition
-and runs `\EFI\BOOT\BOOTX64.EFI`. Two options, in order of effort:
+The driver supports one controller, control and bulk endpoints, and no hubs. The
+hardware interface is the standard one:
 
-1. **GRUB EFI + Multiboot2** - ship `BOOTX64.EFI` (GRUB), `grubx64.efi` and a
-   `grub.cfg` with `multiboot2 /boot/kernel.elf`. This needs a Multiboot2 header
-   in the kernel and a Multiboot2 info parser. The memory-map parser is already
-   written against a normalised `struct memmap`, so Multiboot2 becomes another
-   front end that fills the same structure.
-2. **A native UEFI loader** - a small `BOOTX64.EFI` that opens
-   `\boot\kernel.elf` through the Simple File System protocol, reads it into
-   `AllocatePages` memory, calls `ExitBootServices`, installs identity page
-   tables and jumps to `kmain`. The UEFI memory map maps directly onto
-   `struct memmap` (`EFI_CONVENTIONAL_MEMORY` -> available, everything else ->
-   reserved), and `pmm_init()` needs a variant that takes that array instead of
-   a Multiboot structure.
-
-### USB storage
-
-The pendrive is a USB mass storage device behind an xHCI (USB 3) or EHCI (USB 2)
-controller, not an IDE disk. The driver work that follows milestone 5:
-
-1. **PCI enumeration** - find the controller, read its BARs.
-2. **Register access** - `vmm_map_mmio(bar, size, &regs)` gives an uncached
-   mapping; the identity map is cacheable and must not be used for registers.
-3. **Controller memory** - xHCI needs a device context base array, a command
-   ring, event ring and segment table, all page aligned, physically contiguous
-   and reachable by the controller: `dma_alloc(size, 64)` for every one of them.
-4. **USB mass storage** - bulk-only transport (CBW/CSW) with SCSI `READ(10)` and
-   `WRITE(10)`, or UAS for USB 3 devices; transfer buffers come from
-   `dma_alloc()`, and their physical addresses are what the controller gets.
-5. **Block device** - the driver registers a `struct block_device`, so PavanFS
-   mounts the pendrive with no file-system change at all.
-6. **Boot device selection** - mount the volume on the device the kernel booted
-   from (Multiboot `boot_device`, or the EFI device path), and never probe or
-   write the internal ATA disk unless the user explicitly targets it.
-
-What milestone 5 already provides for this:
-
-| Requirement | Facility |
+| Structure | Contents |
 |---|---|
-| physically contiguous memory | `pmm_alloc_pages()` / `pmm_alloc_pages_aligned()` |
-| correctly aligned DMA buffers | `dma_alloc(size, align)`, 8 B - 64 KiB |
-| physical address translation | `vmm_translate()`, `dma_virt_to_phys()`, direct map |
-| reserved memory regions | `pmm_reserve()`, `pmm_reserved_regions()` |
-| safe allocate/release | `dma_alloc()`/`dma_free()`, unwinding failure paths, stats |
-| MMIO windows | `vmm_map_mmio()` with `PCD`/`PWT` |
-| cache discipline | uncached mappings plus explicit `block_flush()` |
+| Device Context Base Address Array | one 64-bit pointer per slot, slot 0 is the scratchpad array |
+| Command ring | 256 TRBs plus a link TRB, producer cycle bit flipped on wrap |
+| Event ring | 256 TRBs, `ERSTSZ`/`ERSTBA`/`ERDP` programmed, `EHB` set after every pop |
+| Slot context | route 0, speed from `PORTSC`, root port number, context entries |
+| Endpoint context | type, max packet, `CERR`, transfer ring dequeue pointer with `DCS` |
 
-### Persistence and safety
+Register blocks are read from the capability space (`CAPLENGTH`, `HCSPARAMS1`,
+`HCCPARAMS1`, `DBOFF`, `RTSOFF`), the controller is reset through `USBCMD.HCRST`
+and polled until `USBSTS.CNR` clears, then `CONFIG`, `DCBAAP`, `CRCR` and the
+interrupter are programmed and `USBCMD.RS` starts it. The MMIO window comes from
+`vmm_map_mmio()`, so every register access is uncached; every ring, context and
+buffer comes from `dma_alloc()`, so the controller gets a physical address below
+4 GiB that the CPU also sees.
 
-PavanFS already writes through and flushes, so a pendrive volume survives an
-unclean unplug the same way it survives `Ctrl+C` in QEMU. The remaining work is
-identifying the boot device, binding the USB driver to it, and keeping every
-write on that device. All development stays in QEMU, with
-`-device qemu-xhci -drive if=none,id=usb0 -device usb-storage,drive=usb0`, so no
-real disk is ever written by the test suite.
+Two details that cost real debugging time and are worth writing down:
+
+* the interrupter register set starts at `RTSOFF + 0x20` (the runtime space
+  begins with `MFINDEX` and reserved space), not at `RTSOFF`;
+* a Setup Stage TRB must carry a transfer length of 8 in its status dword, or
+  the controller drops the whole control transfer without an event.
+
+Transfers are polled: `USBCMD.INTE` stays clear, so the controller never raises
+an interrupt, and `wait_event()` drains the event ring, skipping port status
+change events, until the matching completion arrives or a tick-based deadline
+passes. The event-ring code is exactly what an interrupt handler would run
+(consume, advance `ERDP`, clear `EHB`), so enabling MSI later is a small change
+once the kernel has an APIC. Every wait is bounded: a wedged device produces a
+timeout and an error, never a hang.
+
+### USB enumeration (`kernel/include/usb_core.h`, `kernel/drivers/usb_core.c`)
+
+For each connected root port: reset the port (`PORTSC.PR`, wait for `PRC` and
+`PED`), enable a slot, address the device (slot context with the port speed and
+`EP0` max packet), read the device descriptor, the configuration descriptor
+header and then the whole configuration blob, `SET_CONFIGURATION`, and finally
+`Configure Endpoint` for the bulk pair. The endpoint id (`DCI`) is
+`2 * number + 1` for IN and `2 * number` for OUT, which is how the doorbell
+targets an endpoint. String descriptors are read as UTF-16LE and reduced to
+ASCII for `USBINFO`.
+
+Full-speed devices that report a `bMaxPacketSize0` other than 8 are re-addressed
+through `Evaluate Context` before the descriptor read continues.
+
+### Mass storage (`kernel/include/usb_msc.h`, `kernel/drivers/usb_storage.c`)
+
+Bulk-Only Transport with the SCSI transparent command set: `TEST UNIT READY`,
+`INQUIRY`, `READ CAPACITY(10)`, `READ(10)`, `WRITE(10)`, `SYNCHRONIZE CACHE(10)`
+and `REQUEST SENSE`. Every command is a 31-byte CBW on the bulk OUT endpoint, an
+optional data stage, and a 13-byte CSW on the bulk IN endpoint; the tag must
+match, and a residue larger than the transfer is a phase error.
+
+Error handling: a stalled endpoint is reset (`Reset Endpoint`, then `Set TR
+Dequeue`, then `Clear Feature(ENDPOINT_HALT)`), the sense data is read, and the
+command is retried once when the sense key says the failure was transient
+(unit attention, aborted command, no sense). Counters for reads, writes, errors
+and retries are visible in `USBINFO`.
+
+The volume registers as a `struct block_device` named `usb0`, so PavanFS mounts
+it without a single file-system change. Without an ATA disk, the first USB
+volume becomes `C:` at boot; with both, `MOUNT` switches.
+
+### Shell commands
+
+```
+C:\> usb
+xHCI 1.0 at 00:04.0, 32 ports, 8 slots, polled
+
+Port  Speed   Slot  Class          Vendor / Product
+1     super   1     mass storage   QEMU / QEMU USB HARDDRIVE
+
+Volumes:
+  #  Device    Sectors   Size        Filesystem
+  *0  usb0      32768    16 MiB      PavanFS
+```
+
+`USBINFO 0` adds the descriptors, the bulk endpoints, the transfer counters and
+a controller register dump; `USB RESCAN` re-probes the ports after a device was
+plugged or removed; `MOUNT` lists every block device with its file system and
+`MOUNT n` switches drive `C:`.
+
+### Bootable pendrive (still planned)
+
+Booting *from* a pendrive is a separate problem from talking to one:
+
+* BIOS firmware loads the El Torito hybrid image that `grub-mkrescue` already
+  produces, or an MBR image with `boot.img`/`core.img`;
+* UEFI firmware needs a FAT32 ESP with `BOOTX64.EFI`, which means either GRUB EFI
+  with Multiboot2 or a native loader that calls `ExitBootServices` itself.
+
+Neither is needed to *read and write* a stick from a PavanOS that booted from
+CD-ROM, which is what this milestone delivers.
+
+### Safety
+
+Every test runs in QEMU with an image file (`build/usb-test.img`), never a real
+device: `-device qemu-xhci -drive if=none,id=stick,file=... -device
+usb-storage,drive=stick`. Writes go through PavanFS's write-through path, so a
+stick survives an unclean unplug the same way it survives closing the QEMU
+window.
 
 ## Known limitations
 
@@ -837,13 +906,23 @@ real disk is ever written by the test suite.
 - No floating point in kernel threads: the build uses `-mgeneral-regs-only`, and
   no FPU/SSE state is saved on a context switch.
 - `MEMTEST` covers the allocators, not concurrency.
-- Serial input is still output-only, and there is no networking or USB support
-  yet.
+- Serial input is still output-only, and there is no networking.
+- USB: one xHCI controller, root ports only (no hubs, so no devices behind a
+  hub), control and bulk endpoints only (no interrupt or isochronous
+  transfers), no streams, no UAS, no EHCI/UHCI companion controllers. Transfers
+  are polled, so a device that stops answering costs a timeout (1 s) per
+  request, and the controller interrupt is not enabled yet.
+- USB storage: Bulk-Only Transport only, one LUN, SCSI block commands only (no
+  `MODE SENSE`, no `START STOP UNIT`, so the drive is never spun down), one
+  command at a time, and a surprise removal leaves the block device in place
+  failing every request with `BLOCK_ENODEV` instead of unmounting the volume.
+- USB storage is limited by PavanFS: 16 MiB per volume, 512-byte sectors, one
+  volume mounted as `C:` at a time.
 
 ## Next milestone
 
-Not started; milestone 6 must be approved first. Natural candidates: user mode
+Not started; milestone 7 must be approved first. Natural candidates: user mode
 (ring 3 with a per-process address space, `int 0x80`/`syscall` entry and a
 loader for flat binaries), which builds directly on the PCB and the scheduler,
-or the Live USB work (xHCI, USB mass storage) that the memory and task layers
-were prepared for.
+or booting PavanOS from a pendrive (hybrid MBR image, UEFI loader) now that the
+kernel can read and write one.

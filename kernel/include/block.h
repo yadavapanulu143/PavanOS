@@ -38,6 +38,10 @@ struct block_device {
 /* Returns a device index >= 0, or BLOCK_ENODEV when the table is full. */
 int block_register(struct block_device *dev);
 
+/* The volume that drive C: refers to (-1 when nothing is selected). */
+int block_current_volume(void);
+void block_set_current_volume(int index);
+
 int block_device_count(void);
 struct block_device *block_device_at(int index);
 const char *block_status_string(int status);

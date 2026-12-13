@@ -807,6 +807,33 @@ int pfs_format(struct block_device *dev)
     return pfs_mount(dev);
 }
 
+int pfs_probe(struct block_device *dev)
+{
+    if (dev == 0 || dev->read == 0 || dev->sector_size != PFS_SECTOR_SIZE)
+        return VFS_EINVAL;
+
+    struct pfs_superblock sb;
+
+    if (dev->read(dev, 0, &sb, 1) != BLOCK_OK)
+        return VFS_EIO;
+
+    if (!bytes_equal(sb.magic, PFS_MAGIC, 8))
+        return VFS_ENOTFORMATTED;
+
+    if (sb.version != PFS_VERSION || sb.sector_size != PFS_SECTOR_SIZE)
+        return VFS_ENOTFORMATTED;
+
+    if (sb.checksum != superblock_checksum(&sb))
+        return VFS_ENOTFORMATTED;
+
+    if (sb.total_sectors != dev->sector_count ||
+        sb.total_sectors < PFS_MIN_SECTORS ||
+        sb.total_sectors > PFS_MAX_SECTORS)
+        return VFS_ENOTFORMATTED;
+
+    return VFS_OK;
+}
+
 int pfs_mount(struct block_device *dev)
 {
     mounted = false;

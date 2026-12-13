@@ -18,14 +18,18 @@
 #include <memfs.h>
 #include <multiboot.h>
 #include <pfs.h>
+#include <pci_io.h>
 #include <pic.h>
 #include <pit.h>
 #include <pmm.h>
 #include <shell.h>
 #include <stdint.h>
 #include <thread.h>
+#include <usb_core.h>
+#include <usb_storage.h>
 #include <vfs.h>
 #include <vmm.h>
+#include <xhci.h>
 
 #define MULTIBOOT_BOOTLOADER_MAGIC 0x2BADB002u
 
@@ -102,6 +106,14 @@ void kmain(uint32_t magic, uint32_t mb_info)
 
     memory_init(mb_info);
 
+    /* PCI: enumerate the bus tree before any driver needs it. */
+    int pci_count = pci_probe();
+
+    if (pci_count > 0)
+        kprintf("PCI: %u devices, legacy CAM 0xCF8/0xCFC\n", (unsigned)pci_count);
+    else
+        kprintf("PCI: no devices found\n");
+
     /* Multitasking: process table, idle thread and the round-robin scheduler.
      * The timer is programmed but stays masked until interrupts are on. */
     if (thread_init() != THREAD_OK) {
@@ -139,6 +151,7 @@ void kmain(uint32_t magic, uint32_t mb_info)
     /* Storage: probe the ATA disk, then mount PavanFS on it. Without a disk the
      * shell falls back to the metadata-only in-memory backend. */
     int disk = ata_init();
+    bool have_disk = disk >= 0;
 
     if (disk >= 0) {
         struct block_device *dev = block_device_at(disk);
@@ -147,6 +160,7 @@ void kmain(uint32_t magic, uint32_t mb_info)
                 ata_model(), ata_sector_count(), ata_sector_count() / 2);
 
         vfs_set_backend(pfs_backend());
+        block_set_current_volume(disk);
 
         if (pfs_mount(dev) == VFS_OK) {
             kprintf("Filesystem: %s, %u KiB free of %u KiB\n",
@@ -158,6 +172,56 @@ void kmain(uint32_t magic, uint32_t mb_info)
         }
     } else {
         kprintf("Disk: none (%s)\n", block_status_string(disk));
+    }
+
+    /* USB: xHCI controller, device enumeration and mass storage. */
+    int usb_rc = xhci_init();
+
+    if (usb_rc == XHCI_OK) {
+        const struct xhci_info *info = xhci_info();
+
+        kprintf("USB: xHCI %u.%u, %u ports, %u slots\n",
+                info->version_major, info->version_minor,
+                (unsigned)info->max_ports, (unsigned)info->max_slots);
+
+        usb_init();
+
+        int devices = usb_scan();
+
+        kprintf("USB: %d device%s\n", devices, devices == 1 ? "" : "s");
+
+        int volumes = usb_storage_init();
+
+        for (int i = 0; i < volumes; i++) {
+            const struct usb_storage_info *storage = usb_storage_at(i);
+
+            kprintf("USB: %s %s, %u sectors\n",
+                    storage->vendor[0] ? storage->vendor : "storage",
+                    storage->product, (unsigned)storage->sector_count);
+        }
+
+        /* Without an ATA disk the first USB volume becomes drive C:. */
+        if (!have_disk && volumes > 0) {
+            struct block_device *volume = usb_storage_block(0);
+            const struct usb_storage_info *usb_info = usb_storage_at(0);
+
+            block_set_current_volume(usb_info != 0 ? usb_info->block_index : -1);
+            vfs_set_backend(pfs_backend());
+
+            if (pfs_mount(volume) == VFS_OK)
+                kprintf("Filesystem: %s on %s, %u KiB free of %u KiB\n",
+                        vfs_backend_name(), volume->name,
+                        pfs_free_bytes() / 1024, pfs_total_bytes() / 1024);
+            else
+                kprintf("Filesystem: %s not formatted (run FORMAT C:)\n",
+                        vfs_backend_name());
+        }
+    } else {
+        kprintf("USB: %s\n", xhci_status_string(usb_rc));
+    }
+
+    /* Nothing persistent was found: fall back to the in-memory volume. */
+    if (!have_disk && usb_storage_count() == 0) {
         vfs_set_backend(&memfs_backend);
         vfs_init();
         kprintf("Filesystem: %s (not persistent)\n", vfs_backend_name());

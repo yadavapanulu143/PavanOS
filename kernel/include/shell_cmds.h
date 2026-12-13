@@ -18,6 +18,14 @@ struct shell_command {
 int cmd_mem(struct shell_state *state, const struct shell_args *args);
 int cmd_memtest(struct shell_state *state, const struct shell_args *args);
 
+/* PCI diagnostics (shell/shell_pci.c). */
+int cmd_pci(struct shell_state *state, const struct shell_args *args);
+
+/* USB diagnostics and volumes (shell/shell_usb.c). */
+int cmd_usb(struct shell_state *state, const struct shell_args *args);
+int cmd_usbinfo(struct shell_state *state, const struct shell_args *args);
+int cmd_mount(struct shell_state *state, const struct shell_args *args);
+
 /* Task manager (shell/shell_sched.c). */
 int cmd_tasklist(struct shell_state *state, const struct shell_args *args);
 int cmd_kill(struct shell_state *state, const struct shell_args *args);

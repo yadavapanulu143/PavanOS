@@ -2,6 +2,15 @@
 
 #include <stdint.h>
 
+/*
+ * These are the string primitives themselves. The kernel build is freestanding
+ * (-ffreestanding), so GCC leaves the loops alone; a host test build is not,
+ * and GCC would happily rewrite each loop as a call to the function being
+ * defined - an infinite recursion that overflows the stack. Keep the pattern
+ * matching off for this file in both worlds.
+ */
+#pragma GCC optimize("no-tree-loop-distribute-patterns")
+
 void *memset(void *dst, int value, size_t count)
 {
     uint8_t *out = (uint8_t *)dst;

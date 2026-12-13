@@ -15,8 +15,10 @@ make verify-shell   # shell against the memfs fallback
 make verify-disk    # ATA + PavanFS over three boots of one image
 make verify-memory  # PMM/VMM/heap/DMA, MEM + MEMTEST, stress, leaks
 make verify-sched   # scheduler: timer, TASKLIST/START/KILL/SCHED, reaping
+make verify-usb     # xHCI + USB stick: enumeration, FORMAT, files, MOUNT
 make verify-faults  # fault injection (#BP, #PF) must panic and halt
 make run-disk       # interactive boot with a disk image
+make run-usb        # interactive boot with a USB stick (qemu-xhci)
 ```
 
 Everything is freestanding: `-ffreestanding -mno-red-zone -mcmodel=small
@@ -30,13 +32,17 @@ boot/            Multiboot 1 header, page tables, long mode, linker script
 kernel/kmain.c   boot sequence: console, IDT/PIC/keyboard, memory, threads,
                  timer, disk, shell
 kernel/arch/     idt.c, isr_stubs.S, isr.c, pic.c, thread.c, thread_stub.S
-kernel/drivers/  vga, serial, keyboard, kb_translate, ata (polled PIO), pit
+kernel/drivers/  vga, serial, keyboard, kb_translate, ata (polled PIO), pit,
+                 xhci (host controller), usb_core (enumeration),
+                 usb_storage (Bulk-Only Transport + SCSI)
 kernel/fs/       block registry, vfs dispatch, pfs (disk), memfs (fallback)
 kernel/mm/       pmm (physical policy), vmm (paging), kheap, dma
 kernel/lib/      pure helpers: kstring, ascii, path, shell_parse, char_queue,
-                 memmap, physmap, vrange, heap, proc, sched  (host-testable)
+                 memmap, physmap, vrange, heap, proc, sched, pci (config space),
+                 usb (descriptors), usb_msc (CBW/CSW/SCSI)  (host-testable)
 kernel/shell/    shell.c (line editor), shell_cmds.c, shell_mem.c (MEM/MEMTEST),
-                 shell_sched.c (TASKLIST/KILL/START/SCHED + built-in tasks)
+                 shell_sched.c (TASKLIST/KILL/START/SCHED + built-in tasks),
+                 shell_pci.c (PCI), shell_usb.c (USB/USBINFO/MOUNT)
 tests/host/      one test binary per kernel/lib or kernel/fs module
 scripts/         qemu_harness.py + verify-*.py driven by QEMU serial/sendkey
 ```
@@ -66,7 +72,18 @@ scripts/         qemu_harness.py + verify-*.py driven by QEMU serial/sendkey
   `SCHED` reports it (it must always read `misaligned 0`).
 - `kprintf` raises the preemption lock; never call it from a context that must
   not block, and never take the lock around a `thread_yield()`.
-- Boot must never panic on a missing disk or volume: fall back to memfs.
+- Boot must never panic on a missing disk, USB controller or volume: fall back
+  to memfs.
+- USB: every ring, context and buffer comes from `dma_alloc()`; the controller
+  only ever sees physical addresses. MMIO only through `vmm_map_mmio()`.
+- USB control transfers need the Setup Stage TRB status dword set to 8 (packet
+  length) and `IDT` set; the interrupter register block starts at
+  `RTSOFF + 0x20`. Both failures are silent (no event, no error).
+- xHCI waits are polled and bounded (`wait_event` has a tick deadline); a driver
+  path must never spin forever on hardware.
+- The block device that drive `C:` refers to is `block_current_volume()`;
+  `FORMAT`, `MOUNT` and the VFS all go through it. Never hard-code the ATA
+  index.
 - Shell errors follow CMD wording; `HELP` must list every command (the
   `verify-shell.py` table is the source of truth).
 
@@ -78,9 +95,12 @@ scripts/         qemu_harness.py + verify-*.py driven by QEMU serial/sendkey
 - Comments explain why, not what. No changelog comments.
 - New pure logic goes in `kernel/lib/` with a matching `tests/host/test_*.c`
   added to `HOST_TESTS` in the Makefile.
-- New shell command: handler in `shell_cmds.c`/`shell_mem.c`/`shell_sched.c`,
-  prototype in `shell_cmds.h`, table entry, `HELP` summary, and
-  `scripts/verify-shell.py` expectation (count in the check name too).
+- New shell command: handler in `shell_cmds.c`/`shell_mem.c`/`shell_sched.c`/
+  `shell_pci.c`/`shell_usb.c`, prototype in `shell_cmds.h`, table entry, `HELP`
+  summary, and `scripts/verify-shell.py` expectation (count in the check name
+  too).
+- Shell output must not use `%*s` or `%-Ns`: `kprintf` pads numbers only. Pad
+  text with `console_putc()` loops (see `shell_usb.c`).
 - New kernel task for `START`: entry function plus a row in `kernel_tasks[]` in
   `shell_sched.c`; keep it silent (the shell owns the console) and make it
   yield, sleep or exit so the test can observe it.

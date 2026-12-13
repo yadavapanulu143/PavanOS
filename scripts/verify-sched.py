@@ -312,7 +312,7 @@ def main() -> int:
               next((l for l in lines_of(chunk) if "PASS" in l), ""))
 
         chunk = send_command(session, "ver", "Version")
-        check("VER still works", "Version 0.6.0" in chunk, chunk.strip().splitlines()[-2]
+        check("VER still works", "Version 0.7.0" in chunk, chunk.strip().splitlines()[-2]
               if chunk.strip() else "")
 
     return report(results)

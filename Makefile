@@ -41,7 +41,8 @@ HOST_CFLAGS := -std=gnu11 -O2 -Wall -Wextra -Werror -Ikernel/include
 TEST_BIN    := $(BUILD)/tests
 
 .PHONY: all kernel iso run run-serial run-vnc debug verify verify-keyboard \
-        verify-shell verify-disk verify-memory verify-sched fault-iso verify-faults \
+        verify-shell verify-disk verify-memory verify-sched verify-usb \
+        fault-iso verify-faults usb run-usb \
         test test-host test-qemu disk disk-fresh run-disk clean
 
 all: kernel
@@ -75,6 +76,27 @@ $(ISO): $(KERNEL_ELF) boot/grub.cfg
 # Interactive: QEMU window/terminal forwards the PS/2 keyboard to the guest.
 run: $(ISO)
 	$(QEMU) -cdrom $(ISO) $(QEMU_COMMON) -display curses -serial mon:stdio
+
+# Interactive run with a USB stick behind an emulated xHCI controller.
+USB_IMG := $(BUILD)/usb.img
+
+usb: $(USB_IMG)
+
+$(USB_IMG):
+	@mkdir -p $(BUILD)
+	@if command -v qemu-img >/dev/null 2>&1; then \
+	qemu-img create -f raw $@ $(DISK_SIZE) >/dev/null; \
+	else \
+	truncate -s $(DISK_SIZE) $@; \
+	fi
+	@echo "usb: $@ ($(DISK_SIZE) raw image)"
+
+run-usb: $(ISO) $(USB_IMG)
+	$(QEMU) -cdrom $(ISO) $(QEMU_COMMON) \
+	-device qemu-xhci,id=xhci \
+	-drive file=$(USB_IMG),format=raw,if=none,id=stick \
+	-device usb-storage,bus=xhci.0,drive=stick \
+	-display curses -serial mon:stdio
 
 # Interactive run with a persistent disk attached.
 run-disk: $(ISO) $(DISK_IMG)
@@ -126,6 +148,10 @@ verify-memory: $(ISO)
 verify-sched: $(ISO)
 	python3 scripts/verify-sched.py $(ISO)
 
+# USB: xHCI controller, enumeration and mass storage on an emulated stick.
+verify-usb: $(ISO)
+	python3 scripts/verify-usb.py $(ISO)
+
 # Fault-injection builds: 3 = breakpoint, 14 = page fault on an unmapped address.
 fault-iso:
 	$(MAKE) BUILD=$(BUILD)/fault EXTRA_CFLAGS=-DPAVANOS_FAULT_TEST=3 iso
@@ -141,7 +167,8 @@ HOST_TESTS := $(TEST_BIN)/test_kb_translate $(TEST_BIN)/test_char_queue \
               $(TEST_BIN)/test_memfs $(TEST_BIN)/test_block $(TEST_BIN)/test_pfs \
               $(TEST_BIN)/test_memmap $(TEST_BIN)/test_physmap \
               $(TEST_BIN)/test_vrange $(TEST_BIN)/test_heap \
-              $(TEST_BIN)/test_proc $(TEST_BIN)/test_sched $(TEST_BIN)/test_pit
+              $(TEST_BIN)/test_proc $(TEST_BIN)/test_sched $(TEST_BIN)/test_pit \
+              $(TEST_BIN)/test_pci $(TEST_BIN)/test_usb
 
 test-host: $(HOST_TESTS)
 	@for test in $(HOST_TESTS); do echo "== $$test"; $$test || exit 1; done
@@ -205,6 +232,15 @@ $(TEST_BIN)/test_pit: tests/host/test_pit.c
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
 
+$(TEST_BIN)/test_pci: tests/host/test_pci.c kernel/lib/pci.c kernel/lib/kstring.c
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
+
+$(TEST_BIN)/test_usb: tests/host/test_usb.c kernel/lib/usb.c kernel/lib/usb_msc.c \
+                      kernel/lib/kstring.c
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
+
 test-qemu: $(ISO)
 	python3 scripts/verify-boot.py $(ISO)
 	python3 scripts/verify-keyboard.py $(ISO)
@@ -212,6 +248,7 @@ test-qemu: $(ISO)
 	python3 scripts/verify-disk.py $(ISO)
 	python3 scripts/verify-memory.py $(ISO)
 	python3 scripts/verify-sched.py $(ISO)
+	python3 scripts/verify-usb.py $(ISO)
 	$(MAKE) fault-iso
 	python3 scripts/verify-faults.py $(BUILD)/fault/pavanos.iso $(BUILD)/fault-pf/pavanos.iso
 

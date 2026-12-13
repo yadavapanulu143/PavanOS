@@ -25,6 +25,21 @@ int block_register(struct block_device *dev)
     return BLOCK_ENODEV;
 }
 
+static int current_volume = -1;
+
+int block_current_volume(void)
+{
+    return current_volume;
+}
+
+void block_set_current_volume(int index)
+{
+    if (index >= 0 && index < BLOCK_MAX_DEVICES && devices[index] != 0)
+        current_volume = index;
+    else if (index < 0)
+        current_volume = -1;
+}
+
 int block_device_count(void)
 {
     int count = 0;

@@ -626,8 +626,10 @@ static int cmd_format(struct shell_state *state, const struct shell_args *args)
         return SHELL_CONTINUE;
     }
 
-    if (!ata_present()) {
-        kprintf("No ATA disk is attached; nothing to format.\n");
+    int volume = block_current_volume();
+
+    if (volume < 0) {
+        kprintf("No volume is selected; nothing to format.\n");
         return SHELL_CONTINUE;
     }
 
@@ -637,7 +639,7 @@ static int cmd_format(struct shell_state *state, const struct shell_args *args)
     if (!prompt_yes_no())
         return SHELL_CONTINUE;
 
-    struct block_device *dev = block_device_at(ata_block_index());
+    struct block_device *dev = block_device_at(volume);
     int rc = pfs_format(dev);
 
     if (rc != VFS_OK) {
@@ -973,13 +975,17 @@ const struct shell_command shell_commands[] = {
     { "MD",     "[drive:]path",   "Creates a directory.", cmd_md },
     { "MEM",    "",               "Displays physical and virtual memory statistics.", cmd_mem },
     { "MEMTEST", "[pages]",       "Runs the kernel memory self test.", cmd_memtest },
+    { "MOUNT",  "[volume]",       "Lists volumes or mounts one as C:.", cmd_mount },
     { "MOVE",   "source destination", "Moves a file or renames a directory.", cmd_move },
+    { "PCI",    "[address]",      "Lists PCI devices or shows one device in detail.", cmd_pci },
     { "RD",     "[drive:]path",   "Removes an empty directory.", cmd_rd },
     { "REN",    "oldname newname", "Renames a file.", cmd_ren },
     { "SCHED",  "",               "Displays scheduler statistics.", cmd_sched },
     { "START",  "[task]",         "Starts a kernel task, or lists the task names.", cmd_start },
     { "TASKLIST", "",             "Displays the running tasks.", cmd_tasklist },
     { "TYPE",   "[drive:][path]name", "Displays the contents of a text file.", cmd_type },
+    { "USB",    "[rescan]",       "Lists USB devices and storage volumes.", cmd_usb },
+    { "USBINFO", "<device>",      "Shows one USB device and its controller.", cmd_usbinfo },
     { "VER",    "",               "Displays the PavanOS version.", cmd_ver },
 };
 

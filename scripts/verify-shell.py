@@ -38,13 +38,17 @@ HELP_SUMMARIES = [
     ("MD", "Creates a directory."),
     ("MEM", "Displays physical and virtual memory statistics."),
     ("MEMTEST", "Runs the kernel memory self test."),
+    ("MOUNT", "Lists volumes or mounts one as C:."),
     ("MOVE", "Moves a file or renames a directory."),
+    ("PCI", "Lists PCI devices or shows one device in detail."),
     ("RD", "Removes an empty directory."),
     ("REN", "Renames a file."),
     ("SCHED", "Displays scheduler statistics."),
     ("START", "Starts a kernel task, or lists the task names."),
     ("TASKLIST", "Displays the running tasks."),
     ("TYPE", "Displays the contents of a text file."),
+    ("USB", "Lists USB devices and storage volumes."),
+    ("USBINFO", "Shows one USB device and its controller."),
     ("VER", "Displays the PavanOS version."),
 ]
 
@@ -104,7 +108,7 @@ def main() -> int:
         chunk = send_command(session, "help", "Provides help information")
         lines = output_lines(chunk)
         missing = [line for line in HELP_LINES if line not in lines]
-        check("HELP lists all twenty-two commands", not missing,
+        check("HELP lists all twenty-six commands", not missing,
               "; ".join(missing) if missing else
               " ".join(name for name, _ in HELP_SUMMARIES))
 
@@ -112,7 +116,7 @@ def main() -> int:
         chunk = send_command(session, "ver", "PavanOS [Version")
         lines = output_lines(chunk)
         check("VER reports the PavanOS version",
-              "PavanOS [Version 0.6.0]" in lines,
+              "PavanOS [Version 0.7.0]" in lines,
               next((l for l in lines if "Version" in l), ""))
 
         # --- ECHO -------------------------------------------------------
@@ -226,7 +230,7 @@ def main() -> int:
 
         chunk = send_command(session, "ver", "PavanOS [Version")
         check("shell still works after an over-long line",
-              "PavanOS [Version 0.6.0]" in output_lines(chunk), "VER after overflow")
+              "PavanOS [Version 0.7.0]" in output_lines(chunk), "VER after overflow")
 
         # --- EXIT -------------------------------------------------------
         chunk = send_command(session, "exit", "Shell exited", timeout=8)
