@@ -19,9 +19,11 @@
 #include <multiboot.h>
 #include <pfs.h>
 #include <pic.h>
+#include <pit.h>
 #include <pmm.h>
 #include <shell.h>
 #include <stdint.h>
+#include <thread.h>
 #include <vfs.h>
 #include <vmm.h>
 
@@ -100,6 +102,24 @@ void kmain(uint32_t magic, uint32_t mb_info)
 
     memory_init(mb_info);
 
+    /* Multitasking: process table, idle thread and the round-robin scheduler.
+     * The timer is programmed but stays masked until interrupts are on. */
+    if (thread_init() != THREAD_OK) {
+        kprintf("Tasks: scheduler initialisation failed\n");
+        cpu_halt_forever();
+    }
+
+    if (pit_init(THREAD_TIMER_HZ) != PIT_OK) {
+        kprintf("Tasks: timer initialisation failed\n");
+        cpu_halt_forever();
+    }
+
+    irq_register(0, pit_tick);
+    pic_clear_mask(0);
+
+    kprintf("Tasks: round-robin, %u Hz timer, %u tick slice\n",
+            pit_frequency(), (unsigned)SCHED_SLICE_TICKS);
+
 #if PAVANOS_FAULT_TEST == 3
     kprintf("Fault test: raising breakpoint\n");
     __asm__ volatile("int $3");
@@ -112,6 +132,9 @@ void kmain(uint32_t magic, uint32_t mb_info)
 #endif
 
     __asm__ volatile("sti");
+
+    /* Adopt the boot context as the main kernel thread and start preemption. */
+    thread_start();
 
     /* Storage: probe the ATA disk, then mount PavanFS on it. Without a disk the
      * shell falls back to the metadata-only in-memory backend. */

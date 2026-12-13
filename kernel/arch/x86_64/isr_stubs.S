@@ -85,6 +85,9 @@ IRQ_STUB 13, 45
 IRQ_STUB 14, 46
 IRQ_STUB 15, 47
 
+/* Software interrupt used by thread_yield(). */
+ISR_NOERR 48
+
 isr_common:
     pushq %rax
     pushq %rbx
@@ -109,6 +112,12 @@ isr_common:
     call interrupt_dispatch
     movq %rbp, %rsp
 
+    /* A non-zero return value is the saved stack pointer of the thread that
+     * must run next: switch to its frame before restoring the registers. */
+    testq %rax, %rax
+    je 1f
+    movq %rax, %rsp
+1:
     popq %r15
     popq %r14
     popq %r13
@@ -138,3 +147,4 @@ isr_stub_table:
     .quad isr24, isr25, isr26, isr27, isr28, isr29, isr30, isr31
     .quad irq0,  irq1,  irq2,  irq3,  irq4,  irq5,  irq6,  irq7
     .quad irq8,  irq9,  irq10, irq11, irq12, irq13, irq14, irq15
+    .quad isr48

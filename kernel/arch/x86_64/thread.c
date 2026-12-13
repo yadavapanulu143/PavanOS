@@ -1,0 +1,388 @@
+/*
+ * Kernel threads: stacks, initial frames and the context switch.
+ *
+ * The switch itself is performed by the interrupt return path. This file
+ * decides who runs next (with the policy in kernel/lib/sched.c), saves the
+ * outgoing stack pointer in its PCB and returns the incoming one, which
+ * isr_common loads before restoring the registers and executing iretq.
+ */
+
+#include <thread.h>
+
+#include <io.h>
+#include <kstring.h>
+#include <pmm.h>
+
+#define RFLAGS_IF 0x200ull
+
+extern void thread_entry_stub(void);
+
+static struct proc_table procs;
+static struct scheduler sched;
+static bool scheduler_ready;
+static uint32_t overflow_count;
+
+static void idle_main(void *arg);
+static void thread_return(void);
+static void thread_reap(void);
+
+static void idle_main(void *arg)
+{
+    (void)arg;
+
+    for (;;)
+        __asm__ volatile("sti; hlt");
+}
+
+/* Safety net: a thread whose entry point returns terminates itself. */
+static void thread_return(void)
+{
+    thread_exit(0);
+}
+
+static uint64_t build_initial_frame(struct process *process)
+{
+    uint64_t top = process->stack_base + process->stack_size;
+    uint64_t frame_addr = top - sizeof(struct interrupt_frame) - 8;
+    struct interrupt_frame *frame = (struct interrupt_frame *)(uintptr_t)frame_addr;
+    uint64_t entry_rsp = top - 8;
+
+    memset(frame, 0, sizeof(*frame));
+
+    /* The ABI expects RSP % 16 == 8 at a function entry, with the return
+     * address in place, so the stub starts at the top of the stack. The frame
+     * carries that value in its rsp slot and a matching ss slot: iretq uses
+     * them when it returns through a privilege level frame, and ignores them
+     * otherwise, so the thread starts at a valid stack either way. */
+    *(uint64_t *)(uintptr_t)entry_rsp = (uint64_t)(uintptr_t)thread_return;
+
+    frame->rip = (uint64_t)(uintptr_t)thread_entry_stub;
+    frame->cs = THREAD_KERNEL_CS;
+    frame->rflags = RFLAGS_IF | 0x2ull;
+    frame->rsp = entry_rsp;
+    frame->ss = THREAD_KERNEL_SS;
+    frame->rdi = (uint64_t)(uintptr_t)&process->start;
+
+    return frame_addr;
+}
+
+static struct process *create_thread(const char *name, void (*entry)(void *),
+                                     void *arg, uint32_t flags, uint32_t pid,
+                                     bool fixed_pid)
+{
+    struct process *process;
+
+    if (fixed_pid)
+        process = proc_create_fixed(&procs, pid, name, flags);
+    else
+        process = proc_create(&procs, name, flags);
+
+    if (process == NULL)
+        return NULL;
+
+    void *stack = pmm_alloc_pages(PROC_STACK_PAGES);
+
+    if (stack == NULL) {
+        proc_release(&procs, process);
+        return NULL;
+    }
+
+    process->stack_base = (uint64_t)(uintptr_t)stack;
+    process->stack_size = PROC_STACK_SIZE;
+    process->start.entry = entry;
+    process->start.arg = arg;
+    process->exit_code = 0;
+    *(volatile uint64_t *)stack = PROC_STACK_CANARY;
+
+    process->rsp = build_initial_frame(process);
+    process->state = PROC_READY;
+
+    return process;
+}
+
+int thread_init(void)
+{
+    proc_table_init(&procs);
+    sched_reset(&sched, &procs, SCHED_SLICE_TICKS);
+
+    struct process *idle = create_thread("IDLE", idle_main, NULL,
+                                         PROC_FLAG_IDLE | PROC_FLAG_KERNEL,
+                                         PROC_PID_IDLE, true);
+
+    if (idle == NULL)
+        return THREAD_ENOMEM;
+
+    idle->state = PROC_READY;
+    sched_set_idle(&sched, idle);
+
+    isr_set_scheduler_hook(thread_schedule_from_isr);
+    return THREAD_OK;
+}
+
+void thread_start(void)
+{
+    if (scheduler_ready)
+        return;
+
+    struct process *main_thread =
+        proc_create_fixed(&procs, PROC_PID_KERNEL, "KERNEL",
+                          PROC_FLAG_KERNEL | PROC_FLAG_MAIN);
+
+    if (main_thread == NULL)
+        return;
+
+    main_thread->state = PROC_RUNNING;
+    main_thread->entry_align = 8;   /* kmain was entered by a call */
+    sched.current = main_thread;
+    scheduler_ready = true;
+
+    /* Capture the boot context as a thread: the first yield stores our RSP. */
+    thread_yield();
+}
+
+bool thread_active(void)
+{
+    return scheduler_ready;
+}
+
+struct process *thread_current(void)
+{
+    return sched.current;
+}
+
+const struct scheduler *thread_scheduler(void)
+{
+    return &sched;
+}
+
+const struct proc_table *thread_table(void)
+{
+    return &procs;
+}
+
+int thread_spawn(const char *name, void (*entry)(void *), void *arg)
+{
+    if (!scheduler_ready || entry == NULL || !proc_name_valid(name))
+        return THREAD_EINVAL;
+
+    uint64_t flags = irq_save();
+    struct process *process = create_thread(name, entry, arg, PROC_FLAG_KERNEL, 0,
+                                            false);
+
+    if (process == NULL) {
+        irq_restore(flags);
+        return proc_live_count(&procs) >= PROC_MAX ? THREAD_ENOSPC : THREAD_ENOMEM;
+    }
+
+    sched_enqueue(&sched, process);
+    irq_restore(flags);
+
+    return (int)process->pid;
+}
+
+void thread_yield(void)
+{
+    __asm__ volatile("int $48" : : : "memory");
+}
+
+void thread_sleep(uint64_t ticks)
+{
+    if (!scheduler_ready) {
+        for (uint64_t i = 0; i < ticks; i++)
+            __asm__ volatile("sti; hlt");
+        return;
+    }
+
+    uint64_t flags = irq_save();
+
+    sched_block_ticks(&sched, ticks, sched.tick_count);
+    irq_restore(flags);
+
+    __asm__ volatile("int $48" : : : "memory");
+}
+
+void thread_exit(int status)
+{
+    uint64_t flags = irq_save();
+
+    if (sched.current != NULL) {
+        sched.current->state = PROC_TERMINATED;
+        sched.current->exit_code = status;
+    }
+
+    irq_restore(flags);
+
+    for (;;)
+        __asm__ volatile("int $48; hlt" : : : "memory");
+}
+
+int thread_kill(uint32_t pid)
+{
+    uint64_t flags = irq_save();
+    struct process *victim = proc_lookup(&procs, pid);
+    bool self = victim != NULL && victim == sched.current;
+    int rc = sched_kill(&sched, pid);
+
+    irq_restore(flags);
+
+    if (rc == SCHED_OK && self)
+        thread_exit(0);
+
+    switch (rc) {
+    case SCHED_OK:
+        return THREAD_OK;
+    case SCHED_ENOENT:
+        return THREAD_ENOENT;
+    case SCHED_EPERM:
+        return THREAD_EPERM;
+    default:
+        return THREAD_EINVAL;
+    }
+}
+
+void thread_note_entry(uint64_t rsp)
+{
+    uint32_t align = (uint32_t)(rsp & 15u);
+
+    if (sched.current != NULL)
+        sched.current->entry_align = align;
+
+    if (align == 8)
+        sched.stats.aligned_entries++;
+    else
+        sched.stats.misaligned_entries++;
+}
+
+uint32_t thread_check_stacks(void)
+{
+    overflow_count = 0;
+
+    for (uint32_t i = 0; i < PROC_MAX; i++) {
+        const struct process *p = &procs.slots[i];
+
+        if (p->state == PROC_FREE || p->stack_base == 0 || p->stack_size == 0)
+            continue;
+
+        if (*(volatile const uint64_t *)(uintptr_t)p->stack_base != PROC_STACK_CANARY)
+            overflow_count++;
+    }
+
+    sched.stats.stack_overflows = overflow_count;
+    return overflow_count;
+}
+
+const char *thread_status_string(int status)
+{
+    switch (status) {
+    case THREAD_OK:
+        return "ok";
+    case THREAD_EINVAL:
+        return "invalid request";
+    case THREAD_ENOMEM:
+        return "out of memory";
+    case THREAD_EPERM:
+        return "operation not permitted";
+    case THREAD_ENOENT:
+        return "no such process";
+    case THREAD_ENOTREADY:
+        return "scheduler not running";
+    case THREAD_ENOSPC:
+        return "process table full";
+    default:
+        return "unknown error";
+    }
+}
+
+static void thread_reap(void)
+{
+    for (uint32_t i = 0; i < sched.zombie_count;) {
+        struct process *zombie = sched.zombies[i];
+
+        if (zombie == sched.current) {
+            i++;
+            continue;
+        }
+
+        if (zombie->stack_base != 0 && zombie->stack_size != 0)
+            pmm_free_pages((void *)(uintptr_t)zombie->stack_base,
+                           zombie->stack_size / PMM_PAGE_SIZE);
+
+        proc_release(&procs, zombie);
+        sched_take_zombie(&sched, i);
+        sched.stats.reaps++;
+    }
+}
+
+/* Apply a scheduling decision: save the outgoing RSP and return the incoming
+ * one, or 0 when the interrupted thread keeps the CPU. */
+static uint64_t thread_apply(struct scheduler *scheduler,
+                             struct sched_decision decision,
+                             struct interrupt_frame *frame)
+{
+    struct process *current = scheduler->current;
+
+    if (decision.next == NULL)
+        return 0;
+
+    /* The scheduler may hand the CPU back to the interrupted thread (it was
+     * the only runnable one). It is still not queued, so mark it running. */
+    if (decision.next == current) {
+        decision.next->state = PROC_RUNNING;
+        decision.next->slice_ticks = 0;
+        return 0;
+    }
+
+    if (!decision.switch_now)
+        return 0;
+
+    if (current != NULL) {
+        if (current->state == PROC_TERMINATED)
+            sched_add_zombie(scheduler, current);
+
+        current->rsp = (uint64_t)(uintptr_t)frame;
+    }
+
+    decision.next->state = PROC_RUNNING;
+    decision.next->slice_ticks = 0;
+    decision.next->switches++;
+    scheduler->current = decision.next;
+    scheduler->stats.switches++;
+
+    return decision.next->rsp;
+}
+
+uint64_t thread_schedule_from_isr(struct interrupt_frame *frame, uint64_t vector)
+{
+    if (vector == ISR_VECTOR_YIELD) {
+        if (!scheduler_ready)
+            return 0;
+
+        /* A thread that yields with interrupts disabled is in a critical
+         * section: keep running. */
+        if ((frame->rflags & RFLAGS_IF) == 0)
+            return 0;
+
+        thread_reap();
+
+        struct sched_decision decision = sched_on_yield(&sched);
+
+        return thread_apply(&sched, decision, frame);
+    }
+
+    if (!scheduler_ready) {
+        sched.stats.ticks++;
+        sched.tick_count++;
+        return 0;
+    }
+
+    bool may_preempt = (frame->rflags & RFLAGS_IF) != 0 && sched_preempt_allowed();
+
+    thread_reap();
+
+    struct sched_decision decision = sched_on_tick(&sched, may_preempt);
+
+    if (!may_preempt)
+        return 0;
+
+    return thread_apply(&sched, decision, frame);
+}

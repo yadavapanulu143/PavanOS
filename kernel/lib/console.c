@@ -1,5 +1,6 @@
 #include <console.h>
 
+#include <sched.h>
 #include <serial.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -60,6 +61,11 @@ void kprintf(const char *fmt, ...)
 {
     va_list args;
 
+    /* A thread must not be preempted halfway through a line: the next thread
+     * would interleave its own output. Interrupts stay enabled so the timer and
+     * the keyboard keep working. */
+    sched_preempt_disable();
+
     va_start(args, fmt);
 
     for (const char *p = fmt; *p != '\0'; p++) {
@@ -111,4 +117,5 @@ void kprintf(const char *fmt, ...)
     }
 
     va_end(args);
+    sched_preempt_enable();
 }

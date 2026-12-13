@@ -14,6 +14,7 @@ make verify-keyboard
 make verify-shell   # shell against the memfs fallback
 make verify-disk    # ATA + PavanFS over three boots of one image
 make verify-memory  # PMM/VMM/heap/DMA, MEM + MEMTEST, stress, leaks
+make verify-sched   # scheduler: timer, TASKLIST/START/KILL/SCHED, reaping
 make verify-faults  # fault injection (#BP, #PF) must panic and halt
 make run-disk       # interactive boot with a disk image
 ```
@@ -26,14 +27,16 @@ the host gcc, so kernel modules must not depend on kernel-only headers.
 
 ```
 boot/            Multiboot 1 header, page tables, long mode, linker script
-kernel/kmain.c   boot sequence: console, IDT/PIC/keyboard, memory, disk, shell
-kernel/arch/     idt.c, isr_stubs.S, isr.c, pic.c
-kernel/drivers/  vga, serial, keyboard, kb_translate, ata (polled PIO)
+kernel/kmain.c   boot sequence: console, IDT/PIC/keyboard, memory, threads,
+                 timer, disk, shell
+kernel/arch/     idt.c, isr_stubs.S, isr.c, pic.c, thread.c, thread_stub.S
+kernel/drivers/  vga, serial, keyboard, kb_translate, ata (polled PIO), pit
 kernel/fs/       block registry, vfs dispatch, pfs (disk), memfs (fallback)
 kernel/mm/       pmm (physical policy), vmm (paging), kheap, dma
 kernel/lib/      pure helpers: kstring, ascii, path, shell_parse, char_queue,
-                 memmap, physmap, vrange, heap  (all host-testable)
-kernel/shell/    shell.c (line editor), shell_cmds.c, shell_mem.c (MEM/MEMTEST)
+                 memmap, physmap, vrange, heap, proc, sched  (host-testable)
+kernel/shell/    shell.c (line editor), shell_cmds.c, shell_mem.c (MEM/MEMTEST),
+                 shell_sched.c (TASKLIST/KILL/START/SCHED + built-in tasks)
 tests/host/      one test binary per kernel/lib or kernel/fs module
 scripts/         qemu_harness.py + verify-*.py driven by QEMU serial/sendkey
 ```
@@ -51,6 +54,18 @@ scripts/         qemu_harness.py + verify-*.py driven by QEMU serial/sendkey
 - Physical pages always come from `pmm_*` and are zeroed; DMA memory always from
   `dma_alloc()` (physically contiguous, aligned, `PCD|PWT|NX`).
 - Drivers register a `struct block_device`; the shell only calls `vfs_*`.
+- Scheduling invariants: a running thread is never in the ready queue, the idle
+  thread is never queued (it is the fallback of `sched_pick()`), and a thread is
+  only freed by the reaper while it is not `sched.current` (you cannot release
+  the stack you are standing on).
+- Context switch protocol: `interrupt_dispatch()` returns the next thread's saved
+  `rsp` (0 = stay). Never change `%rsp` inside the C handlers, and keep
+  `struct interrupt_frame` in sync with `isr_common`'s push order.
+- New thread frames must leave `RSP % 16 == 8` at the entry point with a return
+  address in place; `thread_entry_stub` records the value in `entry_align` and
+  `SCHED` reports it (it must always read `misaligned 0`).
+- `kprintf` raises the preemption lock; never call it from a context that must
+  not block, and never take the lock around a `thread_yield()`.
 - Boot must never panic on a missing disk or volume: fall back to memfs.
 - Shell errors follow CMD wording; `HELP` must list every command (the
   `verify-shell.py` table is the source of truth).
@@ -63,9 +78,12 @@ scripts/         qemu_harness.py + verify-*.py driven by QEMU serial/sendkey
 - Comments explain why, not what. No changelog comments.
 - New pure logic goes in `kernel/lib/` with a matching `tests/host/test_*.c`
   added to `HOST_TESTS` in the Makefile.
-- New shell command: handler in `shell_cmds.c`/`shell_mem.c`, prototype in
-  `shell_cmds.h`, table entry, `HELP` summary, and `scripts/verify-shell.py`
-  expectation (count in the check name too).
+- New shell command: handler in `shell_cmds.c`/`shell_mem.c`/`shell_sched.c`,
+  prototype in `shell_cmds.h`, table entry, `HELP` summary, and
+  `scripts/verify-shell.py` expectation (count in the check name too).
+- New kernel task for `START`: entry function plus a row in `kernel_tasks[]` in
+  `shell_sched.c`; keep it silent (the shell owns the console) and make it
+  yield, sleep or exit so the test can observe it.
 
 ## Workflow
 

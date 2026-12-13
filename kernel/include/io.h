@@ -37,6 +37,21 @@ static inline void outsw(uint16_t port, const void *buffer, uint32_t words)
                      : "memory");
 }
 
+/* Save RFLAGS and disable interrupts; restore with irq_restore(). */
+static inline uint64_t irq_save(void)
+{
+    uint64_t flags;
+
+    __asm__ volatile("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
+    return flags;
+}
+
+static inline void irq_restore(uint64_t flags)
+{
+    if ((flags & 0x200ull) != 0)
+        __asm__ volatile("sti" : : : "memory");
+}
+
 static inline void cpu_halt_forever(void)
 {
     for (;;)

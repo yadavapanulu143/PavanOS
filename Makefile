@@ -41,8 +41,8 @@ HOST_CFLAGS := -std=gnu11 -O2 -Wall -Wextra -Werror -Ikernel/include
 TEST_BIN    := $(BUILD)/tests
 
 .PHONY: all kernel iso run run-serial run-vnc debug verify verify-keyboard \
-        verify-shell verify-disk verify-memory fault-iso verify-faults test \
-        test-host test-qemu disk disk-fresh run-disk clean
+        verify-shell verify-disk verify-memory verify-sched fault-iso verify-faults \
+        test test-host test-qemu disk disk-fresh run-disk clean
 
 all: kernel
 
@@ -123,6 +123,9 @@ verify-disk: $(ISO)
 verify-memory: $(ISO)
 	python3 scripts/verify-memory.py $(ISO)
 
+verify-sched: $(ISO)
+	python3 scripts/verify-sched.py $(ISO)
+
 # Fault-injection builds: 3 = breakpoint, 14 = page fault on an unmapped address.
 fault-iso:
 	$(MAKE) BUILD=$(BUILD)/fault EXTRA_CFLAGS=-DPAVANOS_FAULT_TEST=3 iso
@@ -137,7 +140,8 @@ HOST_TESTS := $(TEST_BIN)/test_kb_translate $(TEST_BIN)/test_char_queue \
               $(TEST_BIN)/test_shell_parse $(TEST_BIN)/test_path \
               $(TEST_BIN)/test_memfs $(TEST_BIN)/test_block $(TEST_BIN)/test_pfs \
               $(TEST_BIN)/test_memmap $(TEST_BIN)/test_physmap \
-              $(TEST_BIN)/test_vrange $(TEST_BIN)/test_heap
+              $(TEST_BIN)/test_vrange $(TEST_BIN)/test_heap \
+              $(TEST_BIN)/test_proc $(TEST_BIN)/test_sched $(TEST_BIN)/test_pit
 
 test-host: $(HOST_TESTS)
 	@for test in $(HOST_TESTS); do echo "== $$test"; $$test || exit 1; done
@@ -188,12 +192,26 @@ $(TEST_BIN)/test_heap: tests/host/test_heap.c kernel/lib/heap.c
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
 
+$(TEST_BIN)/test_proc: tests/host/test_proc.c kernel/lib/proc.c kernel/lib/kstring.c
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
+
+$(TEST_BIN)/test_sched: tests/host/test_sched.c kernel/lib/sched.c kernel/lib/proc.c \
+                        kernel/lib/kstring.c
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
+
+$(TEST_BIN)/test_pit: tests/host/test_pit.c
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
+
 test-qemu: $(ISO)
 	python3 scripts/verify-boot.py $(ISO)
 	python3 scripts/verify-keyboard.py $(ISO)
 	python3 scripts/verify-shell.py $(ISO)
 	python3 scripts/verify-disk.py $(ISO)
 	python3 scripts/verify-memory.py $(ISO)
+	python3 scripts/verify-sched.py $(ISO)
 	$(MAKE) fault-iso
 	python3 scripts/verify-faults.py $(BUILD)/fault/pavanos.iso $(BUILD)/fault-pf/pavanos.iso
 

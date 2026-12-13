@@ -22,7 +22,19 @@ struct interrupt_frame {
     uint64_t ss;
 };
 
+/* Vector used by thread_yield(): a software interrupt with its own gate. */
+#define ISR_VECTOR_YIELD 48
+#define ISR_VECTOR_COUNT 49
+
 typedef void (*irq_handler_fn)(void);
+
+/*
+ * Scheduler hook. Called for IRQ0 (the timer) and for the yield vector. It
+ * returns the stack pointer of the thread that must run next, or 0 when the
+ * interrupted thread continues.
+ */
+typedef uint64_t (*scheduler_hook_fn)(struct interrupt_frame *frame,
+                                      uint64_t vector);
 
 /*
  * Page fault hook. Return true when the handler resolved the fault (for
@@ -40,7 +52,11 @@ void irq_register(uint8_t irq, irq_handler_fn handler);
 /* Install the handler consulted before a page fault panics the kernel. */
 void isr_set_page_fault_hook(page_fault_hook_fn hook);
 
-/* Called from assembly for every exception and IRQ. */
-void interrupt_dispatch(struct interrupt_frame *frame);
+/* Install the scheduler hook (timer and yield vector). */
+void isr_set_scheduler_hook(scheduler_hook_fn hook);
+
+/* Called from assembly for every exception and IRQ. Returns the stack pointer
+ * of the thread to switch to, or 0 to return to the interrupted context. */
+uint64_t interrupt_dispatch(struct interrupt_frame *frame);
 
 #endif

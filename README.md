@@ -4,14 +4,17 @@ An independent x86-64 operating system with its own kernel, its own persistent
 file system and a Windows CMD-style command shell. No GUI: the system is
 text-only, using VGA text mode and a serial console for output.
 
-**Current milestone (5): physical and virtual memory management.** GRUB loads
-the kernel through Multiboot 1, the boot stub switches to 64-bit long mode with a
+**Current milestone (6): process management and multitasking.** GRUB loads the
+kernel through Multiboot 1, the boot stub switches to 64-bit long mode with a
 4 GiB identity map and a direct map, the kernel installs its own IDT, remaps the
-PIC, services the PS/2 keyboard on IRQ1, builds a physical page allocator from
-the firmware memory map, installs a paging layer with guarded map/unmap
-windows, starts a growable kernel heap with `kmalloc`/`kfree`, and provides
-DMA-safe buffers for the USB host controllers that come next. The ATA disk and
-PavanFS from milestone 4 still run on top of it.
+PIC, services the PS/2 keyboard on IRQ1 and the PIT on IRQ0, builds a physical
+page allocator from the firmware memory map, installs a paging layer with
+guarded map/unmap windows, runs a growable kernel heap with
+`kmalloc`/`kfree`, and now schedules kernel threads: every task gets a 16 KiB
+stack and a process control block, the timer preempts it after a 3 tick slice
+and a round-robin scheduler picks the next one. The ATA disk and PavanFS from
+milestone 4 still run on top of it, driven by the shell, which is itself the
+main kernel thread.
 
 ```
 PAVANOS
@@ -23,6 +26,7 @@ Keyboard: ready
 Memory: 255 MiB usable, 65407 pages of 4 KiB, 65177 free
 Paging: 4 KiB pages, 4 windows, NX enabled
 Heap: 68 KiB mapped, 68 KiB free
+Tasks: round-robin, 100 Hz timer, 3 tick slice
 Disk: ATA PIO QEMU HARDDISK, 32768 sectors (16384 KiB)
 Filesystem: PavanFS, 16370 KiB free of 16371 KiB
 C:\>
@@ -251,6 +255,182 @@ double free is detected. Every failure path unwinds what it allocated.
 `MEMTEST` runs against the real allocators, verifies every byte it writes, and
 checks that physical memory returns to its starting state.
 
+## Process management and multitasking
+
+Milestone 6 makes the kernel multitasking. Every unit of execution is a kernel
+thread with its own stack, the PIT interrupts 100 times a second and a
+round-robin scheduler preempts the running thread when its slice expires. There
+is still a single address space and no user mode: this milestone is about
+reliable kernel threads, not about ring 3.
+
+### Process control block
+
+`kernel/include/proc.h` defines the PCB (`struct process`) and the process
+table. The table is a fixed array of 64 slots, so creating a task never needs
+the heap and cannot fail halfway through an allocation.
+
+| Field | Meaning |
+|---|---|
+| `pid` | `0` idle thread, `1` main kernel thread (the shell), `2+` created tasks |
+| `state` | `FREE`, `READY`, `RUNNING`, `BLOCKED`, `TERMINATED` |
+| `name` | up to 15 printable characters, shown by `TASKLIST` |
+| `stack_base`, `stack_size` | 16 KiB kernel stack, `0` when the thread uses the boot stack |
+| `rsp` | saved kernel stack pointer while the thread is not running |
+| `wake_tick` | scheduler tick at which a blocked thread becomes runnable |
+| `cpu_ticks`, `switches` | per-thread accounting shown by `TASKLIST` |
+| `entry_align` | `RSP % 16` observed at thread entry, must be `8` |
+| `flags` | `IDLE` (runs only when nothing else can), `KERNEL`, `MAIN` (never killed) |
+
+`kernel/lib/proc.c` is pure policy-free bookkeeping, so it is unit tested on the
+host. The state machine is strict:
+
+```
+FREE --create--> READY --schedule--> RUNNING --slice--> READY
+                    |                  |    \--block--> BLOCKED --wake--> READY
+                    |                  |                  \--kill--> TERMINATED
+                    \--kill----------> TERMINATED <--exit--/
+TERMINATED --reap--> FREE
+```
+
+`proc_set_state()` rejects every other transition with `PROC_EBADSTATE`, which
+turns a scheduler bug into an error code instead of a corrupted queue.
+`proc_release()` is the one exception: it destroys a slot from any state because
+it serves the reaper and failed-creation cleanup.
+
+PIDs are handed out in order and never reused while the slot is alive; the
+allocator skips a pid that is still in use after the counter wraps. The idle
+thread takes pid 0 and the boot context pid 1 before any task is created.
+
+### Kernel thread model
+
+A thread is a stack plus a saved `struct interrupt_frame`. `thread_spawn()`
+allocates four contiguous pages from the PMM (16 KiB, direct-mapped), writes a
+canary at the bottom of the stack, builds the initial frame and puts the thread
+on the ready queue. Nothing is copied from the creator, so a thread starts with
+a completely clean context.
+
+The initial frame is a normal interrupt frame with `rip` pointing at
+`thread_entry_stub`, `cs`/`ss` set to the kernel selectors, `rflags` = `IF`, and
+`rdi` pointing at the `struct thread_start` inside the PCB (entry point and
+argument). The frame's `rsp` slot holds the stack top minus 8 and the return
+address is stored there, so the entry point sees exactly what the System V ABI
+requires: `RSP % 16 == 8` with a return address in place. The stub records that
+alignment in `entry_align`, calls the entry point and terminates the thread if
+the entry point ever returns.
+
+`SCHED` reports the recorded alignment for every thread it has started, which is
+how the QEMU test proves the ABI requirement (`aligned 4, misaligned 0`).
+
+### Context switching
+
+Switching happens on the interrupt return path, so preemption and voluntary
+yields are the same code:
+
+1. `isr_common` builds the frame, then calls `interrupt_dispatch(frame)`.
+2. The scheduler decides who runs next and, for a switch, stores
+   `current->rsp = frame` (the outgoing frame stays on the outgoing thread's
+   stack) and returns the incoming thread's saved `rsp`.
+3. `isr_common` loads that value into `%rsp` and falls through to the normal
+   epilogue: pop the 15 general purpose registers, skip vector/error code,
+   `iretq`.
+
+Nothing is copied: the interrupted registers already live on the thread's own
+stack, so resuming a thread is exactly "return from the interrupt that
+preempted it". `thread_yield()` is a software interrupt (`int $0x30`, vector 48,
+DPL 0), which is why a voluntary yield uses the same path.
+
+The kernel keeps one address space, so page tables, the direct map, the heap
+window and every driver mapping survive a switch untouched. Only `%rsp` changes.
+
+### Timer interrupt
+
+`kernel/drivers/pit.c` programs channel 0 of the 8253/8254 in mode 3 (square
+wave) at 100 Hz, which is divisor 11932 from the 1.193182 MHz base. IRQ0 is
+unmasked and routed to `pit_tick()` (the tick counter) and then to the scheduler
+hook.
+
+`interrupt_dispatch()` acknowledges the PIC **before** calling the handler,
+because a handler may switch to another thread and the PIC must be free to
+deliver the next interrupt meanwhile. Interrupt gates keep `IF` clear, so a
+second interrupt stays pending until the handler returns - possibly on another
+thread's stack.
+
+The tick does four things: advance the scheduler clock, charge one tick to the
+running thread, wake blocked threads whose `wake_tick` has arrived, and preempt
+when the slice is used up and somebody else is ready.
+
+### Scheduling algorithm
+
+Round robin with a 3 tick slice (30 ms at 100 Hz):
+
+- Every runnable thread sits in a FIFO ready queue exactly once.
+- A running thread is *not* in the queue. When its slice expires, or when it
+  yields, it is appended to the tail and the head is dispatched, which gives
+  every runnable thread the same share of the CPU.
+- `sched_pick()` skips entries that were killed while queued, and falls back to
+  the idle thread when the queue is empty. The idle thread is never queued, so
+  it only runs when nothing else can.
+- `thread_sleep(n)` marks the thread `BLOCKED` with `wake_tick = now + n` and
+  yields immediately; the timer makes it runnable again.
+- `SCHED_TICK` with a single runnable thread renews the slice instead of
+  rotating, so a lone task is never charged a pointless switch.
+
+The policy lives in `kernel/lib/sched.c` and knows nothing about the CPU, so
+`tests/host/test_sched.c` can run the real algorithm - including a 60 tick
+three-thread round robin and the fairness check - without QEMU.
+
+### Preventing unsafe switches
+
+A switch is refused when:
+
+- the scheduler has not started yet (early boot),
+- the interrupted context had interrupts disabled (`RFLAGS.IF == 0`, i.e. a
+  critical section),
+- preemption is disabled by the console lock (`kprintf` must not be cut in half
+  by another thread's output, so it raises a preemption depth counter that the
+  timer respects - interrupts stay enabled),
+- the decision keeps the current thread.
+
+The clock and the slice still advance in those cases, so no tick is lost. A
+voluntary yield is always honoured, because the thread itself gave up the CPU.
+
+### Process lifecycle
+
+1. **Create** - `thread_spawn()` reserves a PCB slot and a stack, builds the
+   frame and appends the thread to the ready queue. `START` in the shell does
+   this for a named kernel task.
+2. **Run** - the scheduler switches into the thread on the next tick or when a
+   yield happens. `TASKLIST` shows it as `RUNNING`.
+3. **Block** - `thread_sleep()` sets `BLOCKED` and yields; the timer wakes it.
+4. **Exit or kill** - a thread that returns from its entry point, calls
+   `thread_exit()` or is terminated by `KILL` becomes `TERMINATED`. It is moved
+   to the zombie list and yields; the scheduler never runs it again.
+5. **Reap** - on the next scheduling decision, on a different stack, the reaper
+   frees the stack pages back to the PMM and returns the PCB slot to the pool.
+   Freeing is deferred because a thread cannot release the stack it is standing
+   on. `MEM` free page counts prove that the pages come back.
+
+`KILL` refuses pid 0 (idle) and pid 1 (the shell) with `Access is denied.`,
+because terminating either one leaves the machine without a usable console.
+
+### Shell commands
+
+| Command | Behaviour |
+|---|---|
+| `TASKLIST` | Prints the task table: name, pid, state, CPU ticks, switches, stack size, `*` for the running thread |
+| `KILL <pid>` | Terminates a task by pid; `Access is denied.` for the idle and main threads |
+| `START [task]` | Starts a kernel task (`COUNT`, `ONCE`, `SLEEP`, `YIELD`), or lists the available task names |
+| `SCHED` | Prints the policy, timer rate, uptime, switch counts, task states, idle share, stack alignment and reaper statistics |
+
+The built-in tasks are silent on purpose - the shell owns the console:
+
+| Task | Behaviour |
+|---|---|
+| `COUNT` | Busy loop that never yields, so it is only preempted |
+| `YIELD` | Calls `thread_yield()` on every iteration |
+| `SLEEP` | Blocks for 25 ticks, then repeats |
+| `ONCE` | Increments a counter, exits, and is reaped |
+
 ## Storage stack
 
 Three layers, each replaceable on its own:
@@ -385,6 +565,10 @@ kernel.
 | `MD path` | Creates one directory (the parent must exist) |
 | `MEM` | Prints the physical, paging, heap, DMA, window and reservation report |
 | `MEMTEST [pages]` | Runs the in-guest memory self test (default 200 pages) |
+| `TASKLIST` | Prints the task table (pid, state, CPU ticks, switches, stack) |
+| `START [task]` | Starts a kernel task, or lists the task names |
+| `KILL <pid>` | Terminates a task by pid; the idle and main threads are protected |
+| `SCHED` | Prints scheduler statistics |
 | `RD path` | Removes an empty directory; refuses the current directory and its ancestors |
 | `TYPE file` | Prints a text file |
 | `COPY src [dst]` | Copies a file; an existing destination file is overwritten, a destination directory receives a copy with the source name |
@@ -396,7 +580,7 @@ kernel.
 | `ECHO text >> file` | Appends to a file |
 | `FORMAT C:` | Formats the disk after a `Y/N` confirmation |
 | `CHKDSK` | Runs the full PavanFS consistency scan and prints the volume summary |
-| `VER` | Prints `PavanOS [Version 0.5.0]` |
+| `VER` | Prints `PavanOS [Version 0.6.0]` |
 | `EXIT` | Leaves the interpreter and idles the kernel |
 
 Error messages follow CMD: `The system cannot find the file specified.`,
@@ -416,17 +600,19 @@ make verify-keyboard  # injects keystrokes, replays the echoed lines
 make verify-shell     # drives every shell command against the memfs fallback
 make verify-disk      # ATA + PavanFS: format, file operations, reboot, corruption
 make verify-memory    # PMM/VMM/heap/DMA: boot report, MEM, MEMTEST, stress, leaks
+make verify-sched     # scheduler: timer, tasks, blocking, KILL, reaping, stress
 make verify-faults    # fault-injection builds must report and halt, not reboot
 ```
 
 | Target | Coverage |
 |---|---|
-| `test-host` | 16281 checks: keyboard translation, ring buffer, tokenizer (including `>`/`>>`), path resolution, memfs, block layer bounds/errors, PavanFS format/mount/file/dir/rename/move/disk-full/inode-exhaustion/corruption/persistence, memory map parsing (unsorted, padded, truncated, corrupt, >4 GiB, fallback), bitmap allocation (first fit, alignment, exhaustion, double free, largest run), virtual range allocation (coalescing, 2000-step randomised alloc/free), and the heap (coalescing, growth, exhaustion, alignment, corruption detection, 4000-step randomised alloc/free) |
+| `test-host` | 17622 checks: keyboard translation, ring buffer, tokenizer (including `>`/`>>`), path resolution, memfs, block layer bounds/errors, PavanFS format/mount/file/dir/rename/move/disk-full/inode-exhaustion/corruption/persistence, memory map parsing (unsorted, padded, truncated, corrupt, >4 GiB, fallback), bitmap allocation (first fit, alignment, exhaustion, double free, largest run), virtual range allocation (coalescing, 2000-step randomised alloc/free), the heap (coalescing, growth, exhaustion, alignment, corruption detection, 4000-step randomised alloc/free), the process table (pid allocation and wraparound, every legal and illegal state transition, slot reuse, name rules, table exhaustion), the scheduler (FIFO queue, three-thread round robin with the fairness bound, slice accounting, sleepers waking on the right tick, blocking, killing queued and running tasks, zombie dedup, preemption lock) and the PIT divisor arithmetic |
 | `verify` | Serial banner, VGA text buffer via `pmemsave`, screen dump, PS/2 controller |
 | `verify-keyboard` | QEMU `sendkey` scancodes replayed from the COM1 echo |
 | `verify-shell` | 31 checks against the in-memory backend: prompt, help, all commands, quoting, errors, `CLS` verified in the VGA buffer, `EXIT` |
 | `verify-disk` | 45 checks over three boots of one raw image: ATA detection, unformatted volume, `FORMAT`, file create/read/append/copy/rename/delete/move, directory create/remove, CMD error messages, `CHKDSK`, reboot persistence, read-only session leaves the image byte-identical, corrupted superblock detected and recovered |
 | `verify-memory` | 30 checks: boot memory/paging/heap lines, `MEM` sections and windows, every `MEMTEST` stage, repeated runs leak nothing, 1000-page stress run, rejected parameters, and PavanFS still consistent afterwards (disposable 16 MiB image) |
+| `verify-sched` | 37 checks: scheduler boot line, `TASKLIST` (idle, main thread, boot stack), `SCHED` counters and a timer that really advances, `START` creating tasks whose tick counts grow, the shell staying responsive next to a busy loop, a blocked sleeper, an exiting task being reaped, `KILL` (running, blocked, idle, main, unknown, non-numeric, usage), stacks returned to the PMM, ABI stack alignment at entry, ten-task create/kill stress with no leak, and `HELP`/`MD`/`MEMTEST`/`VER` still working |
 | `verify-faults` | `#BP` and `#PF` dumps with `CR2`, halting instead of rebooting |
 
 Disk test artifacts: `build/disk-test.img` plus the per-boot serial logs
@@ -447,22 +633,26 @@ kernel/
                 shell.h, shell_cmds.h, shell_parse.h, path.h, ascii.h,
                 block.h, ata.h, vfs.h, vfs_backend.h, pfs.h, memfs.h,
                 multiboot.h, memmap.h, physmap.h, pmm.h, vmm.h, vrange.h,
-                heap.h, kheap.h, dma.h
-  arch/x86_64/  idt.c, isr_stubs.S, isr.c, pic.c
-  drivers/      vga.c, serial.c, keyboard.c, kb_translate.c, ata.c
+                heap.h, kheap.h, dma.h, proc.h, sched.h, thread.h, pit.h
+  arch/x86_64/  idt.c, isr_stubs.S, isr.c, pic.c, thread.c (stacks, frames,
+                switch glue), thread_stub.S (thread entry)
+  drivers/      vga.c, serial.c, keyboard.c, kb_translate.c, ata.c, pit.c
   fs/           block.c (registry), vfs.c (dispatch + paths), pfs.c, memfs.c
   mm/           pmm.c (physical policy), vmm.c (paging windows), kheap.c
                 (kernel heap), dma.c (DMA buffers)
   shell/        shell.c (prompt + line editor), shell_cmds.c (commands),
-                shell_mem.c (MEM, MEMTEST)
+                shell_mem.c (MEM, MEMTEST), shell_sched.c (TASKLIST, KILL,
+                START, SCHED and the built-in kernel tasks)
   lib/          console.c, kstring.c, ascii.c, path.c, shell_parse.c,
-                char_queue.c, memmap.c, physmap.c, vrange.c, heap.c
+                char_queue.c, memmap.c, physmap.c, vrange.c, heap.c, proc.c
+                (process table), sched.c (round-robin policy)
 tests/host/     test_kb_translate, test_char_queue, test_shell_parse,
                 test_path, test_memfs, test_block, test_pfs, test_memmap,
-                test_physmap, test_vrange, test_heap
+                test_physmap, test_vrange, test_heap, test_proc, test_sched,
+                test_pit
 scripts/        qemu_harness.py, verify-boot.py, verify-keyboard.py,
                 verify-shell.py, verify-disk.py, verify-memory.py,
-                verify-faults.py
+                verify-sched.py, verify-faults.py
 ```
 
 ## Boot flow
@@ -480,19 +670,29 @@ scripts/        qemu_harness.py, verify-boot.py, verify-keyboard.py,
    map, kernel/low memory/loader structures reserved), `vmm_init()` (windows,
    NX, protected ranges), `kheap_init()` (64 KiB heap that grows on demand),
    `dma_init()`, and installs the page-fault hook.
-5. It probes the ATA disk, mounts PavanFS (or falls back to memfs) and runs the
+5. `thread_init()` builds the process table and the idle thread and installs the
+   scheduler hook; `pit_init(100)` programs the timer and IRQ0 is unmasked.
+6. `thread_start()` adopts the boot context as the main kernel thread (pid 1)
+   and enables preemption, so the shell below runs as a thread that any task can
+   be scheduled next to.
+7. It probes the ATA disk, mounts PavanFS (or falls back to memfs) and runs the
    shell.
 
 ## Interrupt architecture
 
-- **IDT**: 48 gates, vectors 0-31 for exceptions, 32-47 for remapped IRQs.
+- **IDT**: 49 gates: vectors 0-31 for exceptions, 32-47 for remapped IRQs, 48
+  for the yield software interrupt (`int $0x30`, DPL 0).
 - **Stubs**: every vector pushes a dummy error code where needed and the vector
   number, then the shared prologue saves all 15 GPRs, calls
-  `interrupt_dispatch()` and `iretq`s back.
+  `interrupt_dispatch()` and `iretq`s back. The return value of the dispatcher is
+  a stack pointer: non-zero means "switch to that thread's saved frame before
+  returning", which is how preemption and yields share one path.
 - **Exceptions**: vector, name, error code, `RIP`, `CS`, `RFLAGS`, `RSP`, `SS`
   and `CR2` for page faults, then interrupts off and halt.
-- **PIC**: remapped to `0x20`/`0x28`; only IRQ1 (keyboard) is unmasked. The ATA
-  driver polls and leaves the IDE interrupt line masked (`nIEN`).
+- **PIC**: remapped to `0x20`/`0x28`; IRQ0 (timer) and IRQ1 (keyboard) are
+  unmasked. The ATA driver polls and leaves the IDE interrupt line masked
+  (`nIEN`). Interrupts are acknowledged before the handler runs, because a
+  handler may switch to another thread.
 
 ## Keyboard driver
 
@@ -615,14 +815,35 @@ real disk is ever written by the test suite.
 - Page-table pages and heap pages are never returned to the PMM (the heap grows
   and keeps its pages), and at most 8 demand-paged regions and 64 free virtual
   ranges per window can exist at once.
-- `MEMTEST` covers the allocators, not concurrency: there are no locks yet
-  because only the bootstrap CPU runs code (the AP stays in the firmware's halt
-  loop).
-- Serial input is still output-only; there is no timer tick, scheduler or
-  networking, and no USB support yet.
+- Processes are kernel threads: one address space, ring 0 only, no user mode,
+  no `fork`/`exec`, no signals, no per-process memory protection. Every task can
+  reach every byte of the kernel.
+- The process table is a fixed array of 64 slots, stacks are a fixed 16 KiB
+  (four pages) and there is no stack guard page - an overflow is detected after
+  the fact by the canary at the bottom of the stack (`SCHED` reports it), not
+  prevented.
+- Round robin only: no priorities, no deadline scheduling, no CPU affinity, no
+  load balancing. A task that spins forever is only stopped by the preemption
+  slice, and every task has the same weight.
+- Single CPU. The APs stay in the firmware's halt loop, and the scheduler is
+  written for one CPU: there are no locks, only interrupt masking and a
+  preemption depth counter. Nothing is SMP safe yet.
+- No `join`/`wait`, no exit codes visible from the shell, no task arguments, no
+  named task instances (`START COUNT` twice gives two `COUNT` rows), and a task
+  cannot create another task.
+- `thread_sleep()` is the only blocking primitive, so there is no I/O wait, no
+  semaphore, no mutex and no message queue. The shell never blocks, it polls the
+  keyboard ring buffer and halts between keystrokes.
+- No floating point in kernel threads: the build uses `-mgeneral-regs-only`, and
+  no FPU/SSE state is saved on a context switch.
+- `MEMTEST` covers the allocators, not concurrency.
+- Serial input is still output-only, and there is no networking or USB support
+  yet.
 
 ## Next milestone
 
-Not started. Natural candidates: a timer tick and preemptive scheduler, a memory
-manager with paging for user processes, or `DEL`/`DIR` wildcard support and
-redirection for more commands.
+Not started; milestone 6 must be approved first. Natural candidates: user mode
+(ring 3 with a per-process address space, `int 0x80`/`syscall` entry and a
+loader for flat binaries), which builds directly on the PCB and the scheduler,
+or the Live USB work (xHCI, USB mass storage) that the memory and task layers
+were prepared for.

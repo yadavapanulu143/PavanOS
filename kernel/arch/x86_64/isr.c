@@ -14,6 +14,7 @@ extern void (*isr_stub_table[])(void);
 
 static irq_handler_fn irq_handlers[IRQ_COUNT];
 static page_fault_hook_fn page_fault_hook;
+static scheduler_hook_fn scheduler_hook;
 
 static const char *const exception_names[EXCEPTION_COUNT] = {
     "Divide Error",                    /* 0  */
@@ -82,7 +83,7 @@ void isr_init(void)
 {
     idt_init();
 
-    for (uint8_t vector = 0; vector < EXCEPTION_COUNT + IRQ_COUNT; vector++) {
+    for (uint8_t vector = 0; vector < ISR_VECTOR_COUNT; vector++) {
         idt_set_gate(vector, isr_stub_table[vector], 0,
                      IDT_FLAG_PRESENT | IDT_FLAG_DPL0 | IDT_FLAG_INTERRUPT_GATE);
     }
@@ -95,33 +96,55 @@ void isr_set_page_fault_hook(page_fault_hook_fn hook)
     page_fault_hook = hook;
 }
 
+void isr_set_scheduler_hook(scheduler_hook_fn hook)
+{
+    scheduler_hook = hook;
+}
+
 void irq_register(uint8_t irq, irq_handler_fn handler)
 {
     if (irq < IRQ_COUNT)
         irq_handlers[irq] = handler;
 }
 
-void interrupt_dispatch(struct interrupt_frame *frame)
+uint64_t interrupt_dispatch(struct interrupt_frame *frame)
 {
     if (frame->vector < EXCEPTION_COUNT) {
         if (frame->vector == 14 && page_fault_hook != 0 &&
             page_fault_hook(read_cr2(), frame->error_code))
-            return;
+            return 0;
 
         exception_panic(frame);
-        return;
+        return 0;
+    }
+
+    if (frame->vector == ISR_VECTOR_YIELD) {
+        if (scheduler_hook != 0)
+            return scheduler_hook(frame, frame->vector);
+
+        return 0;
     }
 
     if (frame->vector < IRQ_VECTOR_BASE + IRQ_COUNT) {
         uint8_t irq = (uint8_t)(frame->vector - IRQ_VECTOR_BASE);
         irq_handler_fn handler = irq_handlers[irq];
 
+        /* Acknowledge first: the handler may switch to another thread, and the
+         * PIC must be free to deliver the next interrupt meanwhile. Interrupt
+         * gates keep IF clear, so a new interrupt stays pending until the
+         * handler returns (possibly on another thread's stack). */
+        pic_send_eoi(irq);
+
         if (handler != 0)
             handler();
 
-        pic_send_eoi(irq);
-        return;
+        /* The timer drives preemption; every other IRQ just returns. */
+        if (irq == 0 && scheduler_hook != 0)
+            return scheduler_hook(frame, frame->vector);
+
+        return 0;
     }
 
     kprintf("\n*** unexpected interrupt vector %u ***\n", (unsigned)frame->vector);
+    return 0;
 }
