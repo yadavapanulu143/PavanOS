@@ -362,6 +362,8 @@ static int storage_start(struct usb_storage *storage, struct usb_device *device)
     storage->block.write = storage_write;
     storage->block.flush = storage_flush;
     storage->block.private_data = storage;
+    storage->block.bus = BLOCK_BUS_USB;
+    storage->block.read_only = false;
 
     int index = block_register(&storage->block);
 

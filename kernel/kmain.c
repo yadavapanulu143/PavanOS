@@ -1,13 +1,15 @@
 /*
  * PavanOS kernel entry point.
  *
- * Called by boot/boot.S in 64-bit long mode with:
- *   magic   - Multiboot 1 bootloader magic
- *   mb_info - physical address of the Multiboot information structure
+ * Called by boot/boot.S in 64-bit long mode with the boot protocol magic and
+ * the physical address of the boot information structure.  Multiboot 1 (the
+ * BIOS path) and Multiboot 2 (the UEFI path) are both accepted; bootinfo_init
+ * normalises them into one structure, so everything below is shared.
  */
 
 #include <ata.h>
 #include <block.h>
+#include <bootinfo.h>
 #include <console.h>
 #include <dma.h>
 #include <heap.h>
@@ -28,72 +30,83 @@
 #include <usb_core.h>
 #include <usb_storage.h>
 #include <vfs.h>
+#include <volumes.h>
+#include <vga.h>
 #include <vmm.h>
 #include <xhci.h>
 
-#define MULTIBOOT_BOOTLOADER_MAGIC 0x2BADB002u
+static const char *memory_error;
 
-static void memory_init(uint32_t mb_info)
+/* Bring up physical memory, paging, the kernel heap and DMA buffers.  Nothing
+ * is printed here: on UEFI the screen only becomes visible once the
+ * framebuffer console is installed, which needs paging first. */
+static void memory_init(void)
 {
-    int rc = pmm_init(mb_info);
+    const struct boot_info *boot = bootinfo_get();
+
+    int rc = pmm_init(boot);
 
     if (rc != PMM_OK) {
-        kprintf("Memory: %s\n", pmm_status_string(rc));
-        kprintf("  System halted: the kernel needs the Multiboot memory map.\n");
-        cpu_halt_forever();
+        memory_error = pmm_status_string(rc);
+        return;
     }
-
-    struct pmm_stats pmm;
-    pmm_get_stats(&pmm);
-
-    kprintf("Memory: %u MiB usable, %u pages of 4 KiB, %u free\n",
-            (unsigned)(pmm.usable_bytes / (1024u * 1024u)),
-            (unsigned)pmm.usable_pages, (unsigned)pmm.free_pages);
 
     rc = vmm_init();
 
     if (rc != VMM_OK) {
-        kprintf("Paging: %s\n", vmm_status_string(rc));
-        cpu_halt_forever();
+        memory_error = vmm_status_string(rc);
+        return;
     }
 
     isr_set_page_fault_hook(vmm_handle_page_fault);
 
-    struct vmm_stats vm;
-    vmm_get_stats(&vm);
-
-    kprintf("Paging: 4 KiB pages, %u windows, NX %s\n", vm.windows,
-            vm.nx ? "enabled" : "disabled");
-
     if (kheap_init() != 0) {
-        kprintf("Heap: initialisation failed\n");
-        cpu_halt_forever();
+        memory_error = "heap initialisation failed";
+        return;
     }
 
+    dma_init();
+
+    /* Keep the framebuffer out of the hands of the allocator. */
+    if ((boot->flags & BOOT_FLAG_FRAMEBUFFER) != 0)
+        (void)pmm_reserve(boot->fb.address,
+                          (uint64_t)boot->fb.pitch * boot->fb.height,
+                          "framebuffer");
+}
+
+static void memory_report(void)
+{
+    struct pmm_stats pmm;
+    struct vmm_stats vm;
     struct heap_stats heap;
+
+    pmm_get_stats(&pmm);
+    vmm_get_stats(&vm);
     kheap_get_stats(&heap);
 
+    kprintf("Memory: %u MiB usable, %u pages of 4 KiB, %u free\n",
+            (unsigned)(pmm.usable_bytes / (1024u * 1024u)),
+            (unsigned)pmm.usable_pages, (unsigned)pmm.free_pages);
+    kprintf("Paging: 4 KiB pages, %u windows, NX %s\n", vm.windows,
+            vm.nx ? "enabled" : "disabled");
     kprintf("Heap: %u KiB mapped, %u KiB free\n",
             (unsigned)(heap.total_bytes / 1024u),
             (unsigned)(heap.free_bytes / 1024u));
-
-    dma_init();
 }
 
 void kmain(uint32_t magic, uint32_t mb_info)
 {
     console_init();
 
-    if (magic != MULTIBOOT_BOOTLOADER_MAGIC) {
-        kprintf("PAVANOS\n");
-        kprintf("boot error: bad Multiboot magic 0x%x\n", magic);
+    int boot_rc = bootinfo_init(magic, mb_info);
+    const struct boot_info *boot = bootinfo_get();
+
+    if (boot_rc != 0) {
+        kprintf("PAVANOS\nboot error: unusable boot information "
+                "(magic 0x%x, code %d)\n",
+                magic, boot_rc);
         cpu_halt_forever();
     }
-
-    kprintf("PAVANOS\n");
-    kprintf("Operating System successfully started!\n");
-    kprintf("Kernel: Running\n");
-    kprintf("Architecture: x86_64\n");
 
     isr_init();
     pic_remap(PIC_MASTER_OFFSET, PIC_SLAVE_OFFSET);
@@ -101,10 +114,41 @@ void kmain(uint32_t magic, uint32_t mb_info)
     irq_register(1, keyboard_handler);
     keyboard_init();
 
+    memory_init();
+
+    /*
+     * A UEFI boot has no VGA text mode, so the screen becomes a framebuffer
+     * console.  BIOS boots keep 0xB8000 text mode and see no framebuffer tag.
+     */
+    bool framebuffer = (boot->flags & BOOT_FLAG_FRAMEBUFFER) != 0 &&
+                       console_use_framebuffer(&boot->fb);
+
+    kprintf("PAVANOS\n");
+
+    if (memory_error != NULL) {
+        kprintf("Memory: %s\n", memory_error);
+        kprintf("  System halted: the kernel needs working paging.\n");
+        cpu_halt_forever();
+    }
+
+    kprintf("Operating System successfully started!\n");
+    kprintf("Kernel: Running\n");
+    kprintf("Architecture: x86_64\n");
+    kprintf("Boot: %s firmware, %s%s%s\n", bootinfo_firmware_name(boot),
+            bootinfo_protocol_name(boot),
+            (boot->flags & BOOT_FLAG_LOADER) != 0 ? ", " : "",
+            (boot->flags & BOOT_FLAG_LOADER) != 0 ? boot->loader : "");
+
+    if (framebuffer)
+        kprintf("Screen: framebuffer %ux%u, %u bpp\n", boot->fb.width,
+                boot->fb.height, boot->fb.bpp);
+    else
+        kprintf("Screen: vga text %ux%u\n", VGA_COLS, VGA_ROWS);
+
+    memory_report();
+
     kprintf("Interrupts: enabled\n");
     kprintf("Keyboard: ready\n");
-
-    memory_init(mb_info);
 
     /* PCI: enumerate the bus tree before any driver needs it. */
     int pci_count = pci_probe();
@@ -148,41 +192,24 @@ void kmain(uint32_t magic, uint32_t mb_info)
     /* Adopt the boot context as the main kernel thread and start preemption. */
     thread_start();
 
-    /* Storage: probe the ATA disk, then mount PavanFS on it. Without a disk the
-     * shell falls back to the metadata-only in-memory backend. */
+    /* Storage: internal ATA disks, then USB mass storage. */
     int disk = ata_init();
     bool have_disk = disk >= 0;
 
-    if (disk >= 0) {
-        struct block_device *dev = block_device_at(disk);
-
-        kprintf("Disk: ATA PIO %s, %u sectors (%u KiB)\n",
-                ata_model(), ata_sector_count(), ata_sector_count() / 2);
-
-        vfs_set_backend(pfs_backend());
-        block_set_current_volume(disk);
-
-        if (pfs_mount(dev) == VFS_OK) {
-            kprintf("Filesystem: %s, %u KiB free of %u KiB\n",
-                    vfs_backend_name(), pfs_free_bytes() / 1024,
-                    pfs_total_bytes() / 1024);
-        } else {
-            kprintf("Filesystem: %s not formatted (run FORMAT C:)\n",
-                    vfs_backend_name());
-        }
-    } else {
+    if (have_disk)
+        kprintf("Disk: ATA PIO %s, %u sectors (%u KiB)\n", ata_model(),
+                ata_sector_count(), ata_sector_count() / 2);
+    else
         kprintf("Disk: none (%s)\n", block_status_string(disk));
-    }
 
-    /* USB: xHCI controller, device enumeration and mass storage. */
     int usb_rc = xhci_init();
 
     if (usb_rc == XHCI_OK) {
         const struct xhci_info *info = xhci_info();
 
-        kprintf("USB: xHCI %u.%u, %u ports, %u slots\n",
-                info->version_major, info->version_minor,
-                (unsigned)info->max_ports, (unsigned)info->max_slots);
+        kprintf("USB: xHCI %u.%u, %u ports, %u slots\n", info->version_major,
+                info->version_minor, (unsigned)info->max_ports,
+                (unsigned)info->max_slots);
 
         usb_init();
 
@@ -199,29 +226,45 @@ void kmain(uint32_t magic, uint32_t mb_info)
                     storage->vendor[0] ? storage->vendor : "storage",
                     storage->product, (unsigned)storage->sector_count);
         }
-
-        /* Without an ATA disk the first USB volume becomes drive C:. */
-        if (!have_disk && volumes > 0) {
-            struct block_device *volume = usb_storage_block(0);
-            const struct usb_storage_info *usb_info = usb_storage_at(0);
-
-            block_set_current_volume(usb_info != 0 ? usb_info->block_index : -1);
-            vfs_set_backend(pfs_backend());
-
-            if (pfs_mount(volume) == VFS_OK)
-                kprintf("Filesystem: %s on %s, %u KiB free of %u KiB\n",
-                        vfs_backend_name(), volume->name,
-                        pfs_free_bytes() / 1024, pfs_total_bytes() / 1024);
-            else
-                kprintf("Filesystem: %s not formatted (run FORMAT C:)\n",
-                        vfs_backend_name());
-        }
     } else {
         kprintf("USB: %s\n", xhci_status_string(usb_rc));
     }
 
+    /*
+     * Find the PavanFS volume.  Discovery only reads; nothing is formatted or
+     * written here, and in live mode the internal disks are already read-only.
+     */
+    int found = volumes_probe();
+
+    if (found == VOLUMES_OK) {
+        if (volumes_live_mode())
+            kprintf("Storage: live USB mode, internal disks are read-only\n");
+
+        int pick = volumes_default_volume();
+
+        if (pick >= 0 && volumes_select(pick) == VOLUMES_OK) {
+            const struct volume_info *volume = volumes_at(pick);
+
+            if (volume->formatted) {
+                if (pfs_mount(block_device_at(volume->block)) == VFS_OK)
+                    kprintf("Filesystem: %s on %s, %u KiB free of %u KiB\n",
+                            vfs_backend_name(), volume->name,
+                            pfs_free_bytes() / 1024, pfs_total_bytes() / 1024);
+                else
+                    kprintf("Filesystem: %s damaged on %s (FORMAT C: erases "
+                            "it)\n",
+                            vfs_backend_name(), volume->name);
+            } else {
+                kprintf("Filesystem: %s not formatted on %s (run FORMAT C:)\n",
+                        vfs_backend_name(), volume->name);
+            }
+        }
+    } else {
+        kprintf("Storage: %s\n", volumes_status_string(found));
+    }
+
     /* Nothing persistent was found: fall back to the in-memory volume. */
-    if (!have_disk && usb_storage_count() == 0) {
+    if (volumes_current() < 0) {
         vfs_set_backend(&memfs_backend);
         vfs_init();
         kprintf("Filesystem: %s (not persistent)\n", vfs_backend_name());

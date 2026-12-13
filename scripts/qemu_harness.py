@@ -11,6 +11,19 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = os.path.join(ROOT, "build")
 
+
+def kernel_version() -> str:
+    """The PAVANOS_VERSION string from kernel/include/version.h."""
+    path = os.path.join(ROOT, "kernel", "include", "version.h")
+
+    with open(path) as handle:
+        match = re.search(r'PAVANOS_VERSION\s+"([^"]+)"', handle.read())
+
+    return match.group(1) if match else "unknown"
+
+
+VERSION = kernel_version()
+
 VGA_BASE = 0xB8000
 VGA_COLS, VGA_ROWS = 80, 25
 

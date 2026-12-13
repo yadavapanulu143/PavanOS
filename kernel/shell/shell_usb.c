@@ -10,6 +10,7 @@
 #include <stdint.h>
 #include <usb_core.h>
 #include <usb_storage.h>
+#include <volumes.h>
 #include <vfs.h>
 #include <xhci.h>
 
@@ -66,105 +67,6 @@ static void format_size(uint32_t sectors, char *buffer, uint32_t size)
         buffer[position++] = unit[i];
 
     buffer[position] = '\0';
-}
-
-static const char *filesystem_name(struct block_device *dev)
-{
-    int rc = pfs_probe(dev);
-
-    if (rc == VFS_OK)
-        return "PavanFS";
-
-    if (rc == VFS_ENOTFORMATTED)
-        return "not formatted";
-
-    return "unreadable";
-}
-
-static void print_volumes(void)
-{
-    int count = block_device_count();
-
-    if (count == 0) {
-        kprintf("No volumes.\n");
-        return;
-    }
-
-    kprintf("  #  Device    Sectors   Size        Filesystem\n");
-
-    for (int i = 0; i < count; i++) {
-        struct block_device *dev = block_device_at(i);
-
-        if (dev == 0)
-            continue;
-
-        char size[20];
-
-        format_size(dev->sector_count, size, sizeof(size));
-
-        console_puts(i == block_current_volume() ? "  *" : "   ");
-        console_putc((char)('0' + i % 10));
-        console_puts("  ");
-        put_text(dev->name != 0 ? dev->name : "?", 10);
-
-        char sectors[16];
-        uint32_t used = 0;
-        uint32_t value = dev->sector_count;
-
-        if (value == 0)
-            sectors[used++] = '0';
-
-        while (value > 0) {
-            sectors[used++] = (char)('0' + (value % 10));
-            value /= 10;
-        }
-
-        for (uint32_t k = 0; k < used; k++)
-            console_putc(sectors[used - 1 - k]);
-
-        for (uint32_t k = used; k < 9; k++)
-            console_putc(' ');
-
-        put_text(size, 12);
-        console_puts(filesystem_name(dev));
-        console_putc('\n');
-    }
-}
-
-static int mount_volume(struct shell_state *state, int index)
-{
-    struct block_device *dev = block_device_at(index);
-
-    if (dev == 0) {
-        kprintf("No such volume: %d\n", index);
-        return SHELL_CONTINUE;
-    }
-
-    if (dev->sector_size != BLOCK_SECTOR_SIZE) {
-        kprintf("%s uses %u-byte sectors; PavanFS needs 512.\n", dev->name,
-                (unsigned)dev->sector_size);
-        return SHELL_CONTINUE;
-    }
-
-    vfs_set_backend(pfs_backend());
-
-    int rc = pfs_mount(dev);
-
-    if (rc != VFS_OK) {
-        kprintf("Cannot mount %s: %s\n", dev->name,
-                rc == VFS_ENOTFORMATTED ? "not formatted (run FORMAT C:)"
-                                        : "read error");
-        vfs_set_backend(&memfs_backend);
-        vfs_init();
-        return SHELL_CONTINUE;
-    }
-
-    block_set_current_volume(index);
-    state->cwd = vfs_root();
-    kprintf("%s mounted as C:, %u KiB free of %u KiB\n", dev->name,
-            pfs_free_bytes() / 1024, pfs_total_bytes() / 1024);
-
-    return SHELL_CONTINUE;
 }
 
 int cmd_usb(struct shell_state *state, const struct shell_args *args)
@@ -251,9 +153,9 @@ int cmd_usb(struct shell_state *state, const struct shell_args *args)
         kprintf("%s / %s\n", device->vendor, device->product);
     }
 
-    if (usb_storage_count() > 0) {
+    if (volumes_count() > 0) {
         kprintf("\nVolumes:\n");
-        print_volumes();
+        shell_volumes_print();
     }
 
     return SHELL_CONTINUE;
@@ -343,27 +245,4 @@ int cmd_usbinfo(struct shell_state *state, const struct shell_args *args)
     xhci_dump_registers();
 
     return SHELL_CONTINUE;
-}
-
-int cmd_mount(struct shell_state *state, const struct shell_args *args)
-{
-    if (args->count < 2) {
-        kprintf("Volumes:\n");
-        print_volumes();
-        kprintf("\nMOUNT <n> mounts volume n as C:.\n");
-        return SHELL_CONTINUE;
-    }
-
-    int index = 0;
-
-    for (const char *p = args->argv[1]; *p != '\0'; p++) {
-        if (*p < '0' || *p > '9') {
-            kprintf("Invalid volume number: %s\n", args->argv[1]);
-            return SHELL_CONTINUE;
-        }
-
-        index = index * 10 + (*p - '0');
-    }
-
-    return mount_volume(state, index);
 }

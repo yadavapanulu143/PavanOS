@@ -39,6 +39,17 @@ def make_blank(path: str) -> None:
         handle.truncate(IMAGE_SIZE)
 
 
+def digest_blank(path: str) -> str:
+    """sha256 of the same-size image filled with zeros."""
+    sha = hashlib.sha256()
+    size = os.path.getsize(path)
+
+    for _ in range(size // (1 << 20)):
+        sha.update(b"\0" * (1 << 20))
+
+    return sha.hexdigest()
+
+
 def digest(path: str) -> str:
     sha = hashlib.sha256()
 
@@ -223,32 +234,38 @@ def main() -> int:
               next((l for l in lines_of(chunk).splitlines() if "ata0" in l), ""))
 
         chunk = run(session, "dir", "Directory of C:")
-        check("the ATA volume is the default drive",
-              "0 File(s)" in chunk or "not formatted" in chunk, "drive C: is ata0")
+        check("the formatted USB stick owns drive C: at boot",
+              "NOTE.TXT" in chunk,
+              next((l for l in lines_of(chunk).splitlines() if "NOTE" in l), ""))
 
-        chunk = run(session, "format c:", "Proceed with Format")
-        start = len(session.serial_text())
-        session.send_key_sequence("y", delay=0.2)
-        session.wait_for_serial("Format complete", timeout=40)
-        time.sleep(0.4)
+        chunk = run(session, "mount 0", "read-only")
+        check("live mode refuses the internal ATA disk",
+              "ata0 is read-only" in chunk,
+              next((l for l in lines_of(chunk).splitlines() if "read-only" in l), ""))
 
-        chunk = run(session, "echo on the ata disk > ata.txt", PROMPT_ROOT)
-        check("ATA volume accepts a file", "denied" not in chunk, "ata.txt written")
+        chunk = run(session, "echo stick side > side.txt", PROMPT_ROOT)
+        check("writes still land on the stick",
+              "denied" not in chunk and "read-only" not in chunk,
+              "side.txt written")
+
+        chunk = run(session, "type side.txt", "stick side")
+        check("the stick keeps drive C: after the refusal",
+              "stick side" in chunk,
+              next((l for l in lines_of(chunk).splitlines() if "stick side" in l), ""))
 
         chunk = run(session, "mount 1", "mounted as C:")
-        check("MOUNT switches to the USB volume",
+        check("MOUNT re-selects the USB volume",
               "usb0 mounted as C:" in chunk,
               next((l for l in lines_of(chunk).splitlines() if "mounted" in l), ""))
 
         chunk = run(session, "dir", "Directory of C:")
         check("the USB volume shows its own files",
-              "NOTE.TXT" in chunk and "ATA.TXT" not in chunk,
-              next((l for l in lines_of(chunk).splitlines() if "NOTE" in l), ""))
+              "NOTE.TXT" in chunk and "SIDE.TXT" in chunk,
+              next((l for l in lines_of(chunk).splitlines() if "NOTE" in l),
+                   chunk.strip().splitlines()[-1] if chunk.strip() else ""))
 
-        chunk = run(session, "mount 0", "mounted as C:")
-        chunk = run(session, "type ata.txt", "on the ata disk")
-        check("MOUNT switches back to the ATA volume",
-              "on the ata disk" in chunk, "ata.txt readable again")
+    check("the internal ATA disk was never written",
+          digest(DISK) == digest_blank(DISK), "16 MiB of zeros")
 
     # ---------------------------------------------------------------- boot 4
     with QemuSession(iso, name="usb4",

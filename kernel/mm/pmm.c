@@ -1,7 +1,7 @@
 #include <pmm.h>
 
 #include <kstring.h>
-#include <multiboot.h>
+#include <bootinfo.h>
 #include <stddef.h>
 
 extern char __kernel_start[];
@@ -56,54 +56,18 @@ int pmm_reserve(uint64_t phys, uint64_t length, const char *name)
     return PMM_OK;
 }
 
-static void reserve_multiboot(const struct multiboot_info *info, uint32_t addr)
+static void reserve_boot_info(const struct boot_info *boot)
 {
-    (void)pmm_reserve(addr, sizeof(struct multiboot_info), "multiboot info");
-
-    if ((info->flags & MULTIBOOT_INFO_MEM_MAP) != 0 && info->mmap_addr != 0)
-        (void)pmm_reserve(info->mmap_addr, info->mmap_length, "multiboot mmap");
-
-    if ((info->flags & MULTIBOOT_INFO_CMDLINE) != 0 && info->cmdline != 0)
-        (void)pmm_reserve(info->cmdline, 256, "kernel command line");
-
-    if ((info->flags & MULTIBOOT_INFO_BOOT_LOADER) != 0 &&
-        info->boot_loader_name != 0)
-        (void)pmm_reserve(info->boot_loader_name, 256, "boot loader name");
-
-    if ((info->flags & MULTIBOOT_INFO_MODS) != 0 && info->mods_count != 0 &&
-        info->mods_addr != 0) {
-        const struct multiboot_module *mods =
-            (const struct multiboot_module *)(uintptr_t)info->mods_addr;
-
-        (void)pmm_reserve(info->mods_addr,
-                          (uint64_t)info->mods_count * sizeof(*mods),
-                          "multiboot modules");
-
-        for (uint32_t i = 0; i < info->mods_count; i++) {
-            if (mods[i].mod_end > mods[i].mod_start)
-                (void)pmm_reserve(mods[i].mod_start,
-                                  mods[i].mod_end - mods[i].mod_start,
-                                  "kernel module");
-        }
-    }
+    (void)pmm_reserve(boot->info_phys, boot->info_bytes, "boot information");
 }
 
-int pmm_init(uint32_t mb_info_addr)
+int pmm_init(const struct boot_info *boot)
 {
-    if (mb_info_addr == 0)
+    if (boot == NULL || boot->magic != BOOTINFO_MAGIC ||
+        boot->memmap.count == 0)
         return PMM_ENOTREADY;
 
-    const struct multiboot_info *info =
-        (const struct multiboot_info *)(uintptr_t)mb_info_addr;
-    const void *mmap_data = NULL;
-
-    if ((info->flags & MULTIBOOT_INFO_MEM_MAP) != 0 && info->mmap_addr != 0)
-        mmap_data = (const void *)(uintptr_t)info->mmap_addr;
-
-    int rc = memmap_parse(info, mmap_data, &pmm_memmap);
-
-    if (rc != MEMMAP_OK)
-        return PMM_ENOTREADY;
+    pmm_memmap = boot->memmap;
 
     pmm_reserved_count = 0;
     physmap_init(&pmm_map, pmm_bits, PMM_MAX_PAGES);
@@ -141,7 +105,7 @@ int pmm_init(uint32_t mb_info_addr)
                           (uint64_t)(uintptr_t)__kernel_start,
                       "kernel image");
 
-    reserve_multiboot(info, mb_info_addr);
+    reserve_boot_info(boot);
 
     pmm_usable_bytes = pmm_memmap.usable_bytes;
     pmm_reserved_bytes = pmm_memmap.reserved_bytes;

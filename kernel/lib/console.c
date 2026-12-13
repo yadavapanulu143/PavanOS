@@ -1,14 +1,21 @@
 #include <console.h>
 
+#include <fbcon.h>
 #include <sched.h>
 #include <serial.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <vga.h>
 
+static bool screen_is_framebuffer;
+
 static void console_emit(char c)
 {
-    vga_putc(c);
+    if (screen_is_framebuffer)
+        fbcon_putc(c);
+    else
+        vga_putc(c);
+
     serial_putc(c);
 }
 
@@ -31,8 +38,50 @@ void console_puts(const char *text)
 
 void console_clear(void)
 {
-    vga_clear();
+    if (screen_is_framebuffer)
+        fbcon_clear();
+    else
+        vga_clear();
+
     serial_write("\x1b[2J\x1b[H");
+}
+
+bool console_use_framebuffer(const struct boot_framebuffer *fb)
+{
+    if (!fbcon_init(fb))
+        return false;
+
+    screen_is_framebuffer = true;
+    return true;
+}
+
+const char *console_screen_name(void)
+{
+    return screen_is_framebuffer ? "framebuffer" : "vga text";
+}
+
+void console_screen_size(unsigned *cols, unsigned *rows)
+{
+    if (screen_is_framebuffer) {
+        uint32_t c = 0;
+        uint32_t r = 0;
+
+        fbcon_get_size(&c, &r);
+
+        if (cols != NULL)
+            *cols = c;
+
+        if (rows != NULL)
+            *rows = r;
+
+        return;
+    }
+
+    if (cols != NULL)
+        *cols = VGA_COLS;
+
+    if (rows != NULL)
+        *rows = VGA_ROWS;
 }
 
 static void print_uint_padded(uint64_t value, uint32_t base, int uppercase,

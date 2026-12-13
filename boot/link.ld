@@ -16,6 +16,7 @@ SECTIONS
 
     .text : {
         KEEP(*(.multiboot))
+        KEEP(*(.multiboot2))
         *(.text .text.*)
     } :text
 

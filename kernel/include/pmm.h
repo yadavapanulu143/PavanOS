@@ -1,6 +1,7 @@
 #ifndef PAVANOS_PMM_H
 #define PAVANOS_PMM_H
 
+#include <bootinfo.h>
 #include <memmap.h>
 #include <physmap.h>
 #include <stdbool.h>
@@ -9,11 +10,11 @@
 /*
  * Physical memory manager.
  *
- * pmm_init() turns the firmware memory map into a bitmap of 4 KiB pages,
- * releases the usable regions and then reserves everything the kernel must
- * keep: the first MiB (BIOS, EBDA, VGA), the kernel image (which also holds
- * the boot page tables, the stacks and the bitmap itself) and the Multiboot
- * information structures.
+ * pmm_init() turns the normalised boot memory map into a bitmap of 4 KiB
+ * pages, releases the usable regions and then reserves everything the kernel
+ * must keep: the first MiB (BIOS, EBDA, VGA), the kernel image (which also
+ * holds the boot page tables, the stacks and the bitmap itself) and the boot
+ * information structure handed over by the loader.
  *
  * Every page handed out is zeroed, so a caller can never observe data that
  * belonged to the firmware or a previous owner.
@@ -57,8 +58,8 @@ struct pmm_region {
     const char *name;
 };
 
-/* Parse the Multiboot information structure at `mb_info_addr`. */
-int pmm_init(uint32_t mb_info_addr);
+/* Take the memory map from the parsed boot information. */
+int pmm_init(const struct boot_info *boot);
 
 /* Allocate `count` contiguous zeroed pages (physical == identity virtual). */
 void *pmm_alloc_pages(uint64_t count);

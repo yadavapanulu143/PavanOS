@@ -29,6 +29,30 @@
 .long MB_FLAGS
 .long MB_CHECKSUM
 
+/* Multiboot 2 header, so GRUB can pass the framebuffer and the full map. */
+.section .multiboot2, "a"
+.align 8
+mb2_header:
+    .long 0xE85250D6                    /* magic                        */
+    .long 0                             /* i386 protected mode          */
+    .long mb2_header_end - mb2_header   /* header length                */
+    .long -(0xE85250D6 + (mb2_header_end - mb2_header))
+
+/* Framebuffer request: without it GRUB assumes the OS has no console on
+ * firmware that has no text mode, and hands over no framebuffer at all. */
+    .short 5                            /* framebuffer request tag      */
+    .short 0
+    .long 20
+    .long 0                             /* width: no preference         */
+    .long 0                             /* height: no preference        */
+    .long 32                            /* bits per pixel               */
+    .long 0                             /* padding to 8-byte alignment  */
+
+    .short 0                            /* end tag                      */
+    .short 0
+    .long 8
+mb2_header_end:
+
 /* ------------------------------------------------------------------- gdt -- */
 
 .section .rodata

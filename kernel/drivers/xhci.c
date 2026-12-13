@@ -742,6 +742,11 @@ int xhci_init(void)
         bar.size == 0)
         return XHCI_ENODEV;
 
+    /* Firmware that leaves the BAR unassigned gives us no registers to talk
+     * to; probing physical address zero would only corrupt the IVT. */
+    if (bar.address == 0)
+        return XHCI_ENODEV;
+
     hc.info.bus = dev->address.bus;
     hc.info.device = dev->address.device;
     hc.info.function = dev->address.function;

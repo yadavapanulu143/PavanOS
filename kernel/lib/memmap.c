@@ -4,8 +4,19 @@
 
 #define MMAP_ENTRY_MIN 20u      /* addr + len + type */
 
-static void add_region(struct memmap *map, uint64_t base, uint64_t length,
-                       uint32_t type)
+void memmap_reset(struct memmap *map)
+{
+    map->count = 0;
+    map->ignored = 0;
+    map->truncated = false;
+    map->used_mmap = false;
+    map->bad_entries = false;
+    map->usable_bytes = 0;
+    map->reserved_bytes = 0;
+}
+
+void memmap_add(struct memmap *map, uint64_t base, uint64_t length,
+                uint32_t type)
 {
     if (length == 0)
         return;
@@ -107,7 +118,7 @@ static int parse_mmap(const struct multiboot_info *info, const void *data,
             break;
         }
 
-        add_region(map, entry->addr, entry->len, entry->type);
+        memmap_add(map, entry->addr, entry->len, entry->type);
         offset += stride;
     }
 
@@ -116,14 +127,25 @@ static int parse_mmap(const struct multiboot_info *info, const void *data,
 
 static int parse_lower_upper(const struct multiboot_info *info, struct memmap *map)
 {
-    add_region(map, 0, (uint64_t)info->mem_lower * 1024u,
+    memmap_add(map, 0, (uint64_t)info->mem_lower * 1024u,
                MULTIBOOT_MEMORY_AVAILABLE);
 
     if (info->mem_upper != 0)
-        add_region(map, 0x100000ull, (uint64_t)info->mem_upper * 1024u,
+        memmap_add(map, 0x100000ull, (uint64_t)info->mem_upper * 1024u,
                    MULTIBOOT_MEMORY_AVAILABLE);
 
     return map->count > 0 ? MEMMAP_OK : MEMMAP_ENODATA;
+}
+
+int memmap_finalise(struct memmap *map)
+{
+    if (map == NULL || map->count == 0)
+        return MEMMAP_EBADMAP;
+
+    sort_regions(map);
+    merge_regions(map);
+    accumulate(map);
+    return MEMMAP_OK;
 }
 
 int memmap_parse(const struct multiboot_info *info, const void *mmap_data,
@@ -132,13 +154,7 @@ int memmap_parse(const struct multiboot_info *info, const void *mmap_data,
     if (info == NULL || out == NULL)
         return MEMMAP_EINVAL;
 
-    out->count = 0;
-    out->ignored = 0;
-    out->truncated = false;
-    out->used_mmap = false;
-    out->bad_entries = false;
-    out->usable_bytes = 0;
-    out->reserved_bytes = 0;
+    memmap_reset(out);
 
     int rc = MEMMAP_ENODATA;
 
@@ -157,10 +173,7 @@ int memmap_parse(const struct multiboot_info *info, const void *mmap_data,
     if (rc != MEMMAP_OK)
         return rc;
 
-    sort_regions(out);
-    merge_regions(out);
-    accumulate(out);
-    return MEMMAP_OK;
+    return memmap_finalise(out);
 }
 
 const char *memmap_type_name(uint32_t type)

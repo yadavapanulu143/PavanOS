@@ -19,7 +19,8 @@ import os
 import sys
 import time
 
-from qemu_harness import BUILD, QemuSession, apply_backspaces, report
+from qemu_harness import (BUILD, VERSION, QemuSession, apply_backspaces,
+                          report)
 
 PROMPT_ROOT = "C:\\>"
 
@@ -116,7 +117,7 @@ def main() -> int:
         chunk = send_command(session, "ver", "PavanOS [Version")
         lines = output_lines(chunk)
         check("VER reports the PavanOS version",
-              "PavanOS [Version 0.7.0]" in lines,
+              f"PavanOS [Version {VERSION}]" in lines,
               next((l for l in lines if "Version" in l), ""))
 
         # --- ECHO -------------------------------------------------------
@@ -230,7 +231,8 @@ def main() -> int:
 
         chunk = send_command(session, "ver", "PavanOS [Version")
         check("shell still works after an over-long line",
-              "PavanOS [Version 0.7.0]" in output_lines(chunk), "VER after overflow")
+              f"PavanOS [Version {VERSION}]" in output_lines(chunk),
+              "VER after overflow")
 
         # --- EXIT -------------------------------------------------------
         chunk = send_command(session, "exit", "Shell exited", timeout=8)

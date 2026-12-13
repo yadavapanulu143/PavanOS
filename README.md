@@ -4,17 +4,19 @@ An independent x86-64 operating system with its own kernel, its own persistent
 file system and a Windows CMD-style command shell. No GUI: the system is
 text-only, using VGA text mode and a serial console for output.
 
-**Current milestone (6): process management and multitasking.** GRUB loads the
-kernel through Multiboot 1, the boot stub switches to 64-bit long mode with a
-4 GiB identity map and a direct map, the kernel installs its own IDT, remaps the
-PIC, services the PS/2 keyboard on IRQ1 and the PIT on IRQ0, builds a physical
-page allocator from the firmware memory map, installs a paging layer with
-guarded map/unmap windows, runs a growable kernel heap with
-`kmalloc`/`kfree`, and now schedules kernel threads: every task gets a 16 KiB
+**Current milestone (8): live USB boot.** GRUB loads the kernel through
+Multiboot 1 on BIOS and Multiboot 2 on UEFI, the boot stub switches to 64-bit
+long mode with a 4 GiB identity map and a direct map, the kernel installs its
+own IDT, remaps the PIC, services the PS/2 keyboard on IRQ1 and the PIT on
+IRQ0, builds a physical page allocator from the firmware memory map, installs a
+paging layer with guarded map/unmap windows, runs a growable kernel heap with
+`kmalloc`/`kfree`, and schedules kernel threads: every task gets a 16 KiB
 stack and a process control block, the timer preempts it after a 3 tick slice
 and a round-robin scheduler picks the next one. The ATA disk and PavanFS from
-milestone 4 still run on top of it, driven by the shell, which is itself the
-main kernel thread.
+milestone 4, the xHCI driver and USB mass storage from milestone 7 and the
+shell still run on top of it, and milestone 8 adds a hybrid MBR image that
+boots from a pendrive written by Rufus, on BIOS and on UEFI machines that have
+no VGA text mode.
 
 ```
 PAVANOS
@@ -41,7 +43,7 @@ sudo apt-get install -y --no-install-recommends \
     gcc binutils make \
     qemu-system-x86 \
     grub-pc-bin grub-common grub-efi-amd64-bin \
-    xorriso mtools nasm gdb
+    xorriso mtools dosfstools nasm gdb ovmf
 ```
 
 `qemu-img` (from `qemu-utils`) is used to create the disk image when present;
@@ -591,7 +593,7 @@ kernel.
 | `USB [rescan]` | Lists the xHCI controller, the attached devices and the volumes |
 | `USBINFO <n>` | Shows one device: descriptors, endpoints, storage statistics, controller registers |
 | `MOUNT [n]` | Lists the volumes, or mounts volume `n` as drive `C:` |
-| `VER` | Prints `PavanOS [Version 0.7.0]` |
+| `VER` | Prints `PavanOS [Version 0.8.0]` |
 | `EXIT` | Leaves the interpreter and idles the kernel |
 
 Error messages follow CMD: `The system cannot find the file specified.`,
@@ -614,7 +616,16 @@ make verify-memory    # PMM/VMM/heap/DMA: boot report, MEM, MEMTEST, stress, lea
 make verify-sched     # scheduler: timer, tasks, blocking, KILL, reaping, stress
 make verify-usb       # xHCI + USB stick: enumeration, FORMAT, files, reboot, MOUNT
 make verify-faults    # fault-injection builds must report and halt, not reboot
+make usb-image        # build/pavanos-usb.img: hybrid MBR, GRUB BIOS + UEFI, FAT32
+make verify-usb-image # boots that image on BIOS and on UEFI (OVMF)
 ```
+
+Writing the image to a stick needs no extra step: `Rufus` accepts
+`build/pavanos-usb.img` as a "DD image" and writes it byte for byte, which
+keeps the MBR, the GRUB core image and the PavanFS partition intact. On a
+BIOS machine the stick boots through `boot.img`/`core.img`; on a UEFI machine
+the firmware runs `\EFI\BOOT\BOOTX64.EFI`, GRUB switches to the graphics
+framebuffer and the kernel draws its console there.
 
 | Target | Coverage |
 |---|---|
@@ -623,10 +634,11 @@ make verify-faults    # fault-injection builds must report and halt, not reboot
 | `verify-keyboard` | QEMU `sendkey` scancodes replayed from the COM1 echo |
 | `verify-shell` | 31 checks against the in-memory backend: prompt, help, all commands, quoting, errors, `CLS` verified in the VGA buffer, `EXIT` |
 | `verify-disk` | 45 checks over three boots of one raw image: ATA detection, unformatted volume, `FORMAT`, file create/read/append/copy/rename/delete/move, directory create/remove, CMD error messages, `CHKDSK`, reboot persistence, read-only session leaves the image byte-identical, corrupted superblock detected and recovered |
-| `verify-memory` | 30 checks: boot memory/paging/heap lines, `MEM` sections and windows, every `MEMTEST` stage, repeated runs leak nothing, 1000-page stress run, rejected parameters, and PavanFS still consistent afterwards (disposable 16 MiB image) |
+| `verify-memory` | 32 checks: boot memory/paging/heap lines, `MEM` sections and windows, every `MEMTEST` stage, repeated runs leak nothing, 1000-page stress run, rejected parameters, and PavanFS still consistent afterwards (disposable 16 MiB image) |
 | `verify-sched` | 37 checks: scheduler boot line, `TASKLIST` (idle, main thread, boot stack), `SCHED` counters and a timer that really advances, `START` creating tasks whose tick counts grow, the shell staying responsive next to a busy loop, a blocked sleeper, an exiting task being reaped, `KILL` (running, blocked, idle, main, unknown, non-numeric, usage), stacks returned to the PMM, ABI stack alignment at entry, ten-task create/kill stress with no leak, and `HELP`/`MD`/`MEMTEST`/`VER` still working |
-| `verify-usb` | 36 checks over four boots: xHCI detection, device enumeration, `USB`/`USBINFO` output, `FORMAT` on a stick, `PAVANFS1` superblock on the image, file create/read/copy, `CHKDSK`, reboot persistence, read-only session leaves the image byte-identical, `MOUNT` switching between the ATA disk and the stick, and a controller with no device attached |
+| `verify-usb` | 38 checks over four boots: xHCI detection, device enumeration, `USB`/`USBINFO` output, `FORMAT` on a stick, `PAVANFS1` superblock on the image, file create/read/copy, `CHKDSK`, reboot persistence, read-only session leaves the image byte-identical, `MOUNT` switching between the ATA disk and the stick, a controller with no device attached, and live mode keeping the internal ATA disk read-only while the stick owns `C:` |
 | `verify-faults` | `#BP` and `#PF` dumps with `CR2`, halting instead of rebooting |
+| `verify-usb-image` | one image, two boots: BIOS (GRUB 2 `boot.img`/`core.img` from the MBR) and UEFI (OVMF runs `BOOTX64.EFI`), then a third UEFI boot that counts lit pixels in the firmware framebuffer, because UEFI machines have no VGA text mode |
 
 Disk test artifacts: `build/disk-test.img` plus the per-boot serial logs
 `build/disk1-serial.log`, `build/disk2-serial.log`, `build/disk3-serial.log`.
@@ -841,19 +853,57 @@ a controller register dump; `USB RESCAN` re-probes the ports after a device was
 plugged or removed; `MOUNT` lists every block device with its file system and
 `MOUNT n` switches drive `C:`.
 
-### Bootable pendrive (still planned)
+## Live USB boot
 
-Booting *from* a pendrive is a separate problem from talking to one:
+Milestone 8 boots PavanOS from a pendrive written by Rufus, on BIOS and on UEFI
+machines. `make usb-image` produces a single 64 MiB file,
+`build/pavanos-usb.img`, with three independent layers:
 
-* BIOS firmware loads the El Torito hybrid image that `grub-mkrescue` already
-  produces, or an MBR image with `boot.img`/`core.img`;
-* UEFI firmware needs a FAT32 ESP with `BOOTX64.EFI`, which means either GRUB EFI
-  with Multiboot2 or a native loader that calls `ExitBootServices` itself.
+| Layer | Where | What it does |
+|---|---|---|
+| MBR + GRUB BIOS | sector 0, sectors 1..N | `boot.img` in the MBR with the partition table kept, `core.img` written straight after it, blocklist patched by `grub-mkimage` |
+| FAT32 ESP | partition 1 | `\EFI\BOOT\BOOTX64.EFI` (GRUB EFI, `multiboot2`), `grub/grub.cfg`, `boot/grub-usb.cfg`, the kernel and the PavanFS image |
+| PavanFS data | partition 2 | an empty, formatted PavanFS volume the shell can mount as `C:` |
 
-Neither is needed to *read and write* a stick from a PavanOS that booted from
-CD-ROM, which is what this milestone delivers.
+`scripts/mkimage.py` does the work with no loop devices and no root: it writes
+the partition table itself, builds `core.img` with `grub-mkimage`, copies
+`boot.img` over sector 0 while keeping bytes 446..509, formats partition 1 with
+`mkfs.vfat`/`mcopy` (mtools reads the file directly), and formats partition 2
+with `scripts/mkfs_pfs.py`.
 
-### Safety
+### UEFI: no VGA text mode
+
+A UEFI machine has no `0xB8000` text buffer, so the console cannot be VGA text
+there. Three changes make the kernel usable on such a laptop:
+
+* the Multiboot2 header in `boot/boot.S` carries a framebuffer request tag
+  (type 5, `1024x768x32`), 8-byte aligned, so GRUB sets up a GOP mode and hands
+  the kernel a linear framebuffer instead of leaving it with nothing;
+* `boot/grub-usb.cfg` sets `gfxmode`/`gfxpayload=keep` on EFI and keeps plain
+  text on BIOS, and finds its root by label (`PAVANOS`) with `(hd0,msdos1)` as
+  the fallback;
+* `kernel/kmain.c` defers every message until the console is ready, and
+  `kernel/drivers/fbcon.c` draws into the framebuffer (`vmm_map_mmio` for the
+  window, a bitmap font, software scroll); the serial port keeps working
+  unchanged, so the tests read the same log on both firmwares.
+
+`Boot:` in the banner reports which path ran: `BIOS firmware, Multiboot 1` or
+`UEFI firmware, Multiboot 2`.
+
+### Live mode
+
+When a USB volume is present the kernel treats the session as live: the
+internal ATA disks are marked read-only before anything can write to them
+(`volumes_probe()`), the formatted stick becomes `C:`, and `MOUNT 0` on the
+internal disk answers `ata0 is read-only: live USB mode never writes to internal
+disks.` Nothing on the host machine's disk is touched, which is the point of a
+live USB.
+
+`scripts/verify-usb-image.py` boots the image twice with QEMU: as an IDE disk
+with SeaBIOS, and as a stick behind `qemu-xhci` with OVMF; a third UEFI boot
+counts lit pixels in the framebuffer to prove the console really drew there.
+
+## Safety
 
 Every test runs in QEMU with an image file (`build/usb-test.img`), never a real
 device: `-device qemu-xhci -drive if=none,id=stick,file=... -device
@@ -918,11 +968,24 @@ window.
   failing every request with `BLOCK_ENODEV` instead of unmounting the volume.
 - USB storage is limited by PavanFS: 16 MiB per volume, 512-byte sectors, one
   volume mounted as `C:` at a time.
+- Live USB: UEFI boots through GRUB EFI (`BOOTX64.EFI`), not a native loader
+  that calls `ExitBootServices` itself, so Secure Boot must be off (the image
+  is unsigned); the BIOS path needs a machine that boots USB-HDD via the MBR.
+  No `UEFI` runtime services are used after `ExitBootServices`, and the
+  framebuffer console assumes a 32-bit GOP mode.
+- Live mode marks every internal ATA disk read-only as soon as a USB volume is
+  present, so a normal boot from the internal disk with a stick plugged in also
+  loses write access to that disk until the stick is removed and the machine
+  rebooted.
+- Volumes are discovered from the MBR at boot only, so a partition table
+  written after boot needs a reboot. FAT partitions (the `36 MiB` ESP of the
+  USB image, `usb0p1`) are listed but read-only: PavanFS cannot use them and
+  must not overwrite the firmware payload.
 
 ## Next milestone
 
-Not started; milestone 7 must be approved first. Natural candidates: user mode
+Not started; milestone 8 must be approved first. Natural candidates: user mode
 (ring 3 with a per-process address space, `int 0x80`/`syscall` entry and a
 loader for flat binaries), which builds directly on the PCB and the scheduler,
-or booting PavanOS from a pendrive (hybrid MBR image, UEFI loader) now that the
-kernel can read and write one.
+or partition-aware volumes (`mount 1` selecting `usb0p2` instead of the whole
+stick) now that the block layer knows about slices.

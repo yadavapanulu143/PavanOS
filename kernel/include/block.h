@@ -13,7 +13,7 @@
  */
 
 #define BLOCK_SECTOR_SIZE 512
-#define BLOCK_MAX_DEVICES 4
+#define BLOCK_MAX_DEVICES 12
 
 enum block_status {
     BLOCK_OK = 0,
@@ -22,7 +22,19 @@ enum block_status {
     BLOCK_ERANGE = -3,      /* request outside the device                */
     BLOCK_EIO = -4,         /* device reported an error                  */
     BLOCK_ETIMEOUT = -5,    /* device did not become ready               */
-    BLOCK_ENOSYS = -6       /* operation not supported by the driver     */
+    BLOCK_ENOSYS = -6,      /* operation not supported by the driver     */
+    BLOCK_EPERM = -7        /* write refused: the volume is read-only    */
+};
+
+/*
+ * Which bus a device came from.  This is provenance recorded by the driver,
+ * never a guess from an index: the Live USB policy refuses writes to internal
+ * disks based on it.
+ */
+enum block_bus {
+    BLOCK_BUS_NONE = 0,
+    BLOCK_BUS_ATA = 1,      /* internal ATA/SATA port: not removable     */
+    BLOCK_BUS_USB = 2,      /* USB mass storage: the Live USB medium     */
 };
 
 struct block_device {
@@ -33,10 +45,28 @@ struct block_device {
     int (*write)(struct block_device *dev, uint32_t lba, const void *buffer, uint32_t count);
     int (*flush)(struct block_device *dev);
     void *private_data;
+
+    uint8_t bus;         /* enum block_bus */
+    bool read_only;      /* the layer refuses writes before the driver */
+    bool is_slice;       /* a partition view, not a real device */
+    int parent;          /* device index of the slice's parent */
+    uint32_t start_lba;  /* offset inside the parent */
 };
 
 /* Returns a device index >= 0, or BLOCK_ENODEV when the table is full. */
 int block_register(struct block_device *dev);
+
+/*
+ * Expose `sectors` sectors of `parent` starting at `start_lba` as a volume of
+ * its own (one MBR partition).  The slice shares the parent's bus, inherits
+ * its read-only flag and forwards every request with the offset applied.
+ * Returns the new device index, or BLOCK_ENODEV when the table is full.
+ */
+int block_add_partition(int parent, uint32_t start_lba, uint32_t sectors,
+                        const char *name);
+
+/* True when the device is a partition slice. */
+bool block_is_partition(int index);
 
 /* The volume that drive C: refers to (-1 when nothing is selected). */
 int block_current_volume(void);

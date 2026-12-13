@@ -52,6 +52,18 @@ struct memmap {
 int memmap_parse(const struct multiboot_info *info, const void *mmap_data,
                  struct memmap *out);
 
+/*
+ * Building blocks for other boot protocols.  memmap_reset() clears the map,
+ * memmap_add() appends one region (dropping empty ones and anything the
+ * kernel cannot address), and memmap_finalise() sorts, merges and totals.
+ * Multiboot 1 and Multiboot 2 front ends share them, so both produce exactly
+ * the same normalised view.
+ */
+void memmap_reset(struct memmap *map);
+void memmap_add(struct memmap *map, uint64_t base, uint64_t length,
+                uint32_t type);
+int memmap_finalise(struct memmap *map);
+
 const char *memmap_type_name(uint32_t type);
 
 #endif

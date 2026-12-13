@@ -229,6 +229,8 @@ int ata_init(void)
     ata_block.write = ata_write;
     ata_block.flush = ata_flush;
     ata_block.private_data = 0;
+    ata_block.bus = BLOCK_BUS_ATA;
+    ata_block.read_only = false;
 
     block_index = block_register(&ata_block);
     if (block_index < 0)

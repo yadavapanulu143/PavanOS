@@ -26,7 +26,8 @@ import re
 import sys
 import time
 
-from qemu_harness import BUILD, QemuSession, apply_backspaces, report
+from qemu_harness import (BUILD, VERSION, QemuSession, apply_backspaces,
+                          report)
 
 
 def send_command(session: QemuSession, command: str, expect: str | None = None,
@@ -312,7 +313,7 @@ def main() -> int:
               next((l for l in lines_of(chunk) if "PASS" in l), ""))
 
         chunk = send_command(session, "ver", "Version")
-        check("VER still works", "Version 0.7.0" in chunk, chunk.strip().splitlines()[-2]
+        check("VER still works", f"Version {VERSION}" in chunk, chunk.strip().splitlines()[-2]
               if chunk.strip() else "")
 
     return report(results)

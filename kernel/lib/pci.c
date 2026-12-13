@@ -116,15 +116,19 @@ int pci_bar_probe(const struct pci_bus_ops *ops, struct pci_address address,
         return 1;       /* not implemented */
     }
 
+    bool is_io = (original & 1u) != 0;
+    bool is_64bit = !is_io && ((original >> 1) & 3u) == 2;
+    uint32_t original_next = 0;
+    uint32_t next = 0;
+
     pci_write32(ops, address, offset, 0xFFFFFFFFu);
 
     uint32_t sized = pci_read32(ops, address, offset);
-    uint32_t next = 0;
 
-    if ((original & 1u) == 0 && ((original >> 1) & 3u) == 2 && index + 1 < PCI_MAX_BARS) {
+    if (is_64bit && index + 1 < PCI_MAX_BARS) {
         uint8_t next_offset = (uint8_t)(offset + 4u);
-        uint32_t original_next = pci_read32(ops, address, next_offset);
 
+        original_next = pci_read32(ops, address, next_offset);
         pci_write32(ops, address, next_offset, 0xFFFFFFFFu);
         next = pci_read32(ops, address, next_offset);
         pci_write32(ops, address, next_offset, original_next);
@@ -137,8 +141,6 @@ int pci_bar_probe(const struct pci_bus_ops *ops, struct pci_address address,
         return 1;
     }
 
-    bool is_io = (original & 1u) != 0;
-    bool is_64bit = !is_io && ((original >> 1) & 3u) == 2;
     /* Bits the device does not implement read back as zero after the all-ones
      * write, so the unimplemented part of the address space has to be treated
      * as ones when the size is derived from the lowest clear bit. */
@@ -155,7 +157,9 @@ int pci_bar_probe(const struct pci_bus_ops *ops, struct pci_address address,
 
     uint64_t size = (~mask) + 1u;
 
-    *out = pci_bar_decode(original, 0);
+    /* A 64-bit BAR keeps its upper half in the next register, which firmware
+     * may place above 4 GiB. */
+    *out = pci_bar_decode(original, original_next);
     out->size = size;
 
     return 0;

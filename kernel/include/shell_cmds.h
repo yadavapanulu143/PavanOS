@@ -24,7 +24,12 @@ int cmd_pci(struct shell_state *state, const struct shell_args *args);
 /* USB diagnostics and volumes (shell/shell_usb.c). */
 int cmd_usb(struct shell_state *state, const struct shell_args *args);
 int cmd_usbinfo(struct shell_state *state, const struct shell_args *args);
+
+/* Volume table, MOUNT, DISKS and BOOTINFO (shell/shell_storage.c). */
 int cmd_mount(struct shell_state *state, const struct shell_args *args);
+int cmd_disks(struct shell_state *state, const struct shell_args *args);
+int cmd_bootinfo(struct shell_state *state, const struct shell_args *args);
+void shell_volumes_print(void);
 
 /* Task manager (shell/shell_sched.c). */
 int cmd_tasklist(struct shell_state *state, const struct shell_args *args);

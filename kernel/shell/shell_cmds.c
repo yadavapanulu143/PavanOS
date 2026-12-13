@@ -13,6 +13,7 @@
 #include <pfs.h>
 #include <stdint.h>
 #include <vfs.h>
+#include <volumes.h>
 #include <version.h>
 
 #define NAME_COLUMN 16
@@ -640,6 +641,12 @@ static int cmd_format(struct shell_state *state, const struct shell_args *args)
         return SHELL_CONTINUE;
 
     struct block_device *dev = block_device_at(volume);
+    if (dev->read_only) {
+        kprintf("Drive C: is read-only: live USB mode never writes to "
+                "internal disks.\n");
+        return SHELL_CONTINUE;
+    }
+
     int rc = pfs_format(dev);
 
     if (rc != VFS_OK) {
@@ -654,6 +661,7 @@ static int cmd_format(struct shell_state *state, const struct shell_args *args)
     uint32_t total_bytes = 0;
     (void)vfs_stats(&free_bytes, &total_bytes);
 
+    volumes_refresh();
     kprintf("Format complete.\n");
     kprintf("  %u KiB total, %u KiB free\n", total_bytes / 1024, free_bytes / 1024);
 
@@ -961,12 +969,14 @@ static int cmd_ver(struct shell_state *state, const struct shell_args *args)
 }
 
 const struct shell_command shell_commands[] = {
+    { "BOOTINFO", "",             "Shows how PavanOS was booted and what the screen is.", cmd_bootinfo },
     { "CD",     "[drive:][path]", "Displays the name of or changes the current directory.", cmd_cd },
     { "CHKDSK", "",               "Checks the PavanFS volume for consistency problems.", cmd_chkdsk },
     { "CLS",    "",               "Clears the screen.", cmd_cls },
     { "COPY",   "source [destination]", "Copies one file to another location.", cmd_copy },
     { "DEL",    "[drive:][path]name", "Deletes one file.", cmd_del },
     { "DIR",    "[drive:][path]", "Displays a list of files and subdirectories.", cmd_dir },
+    { "DISKS",  "",               "Lists block devices, their bus and read-only state.", cmd_disks },
     { "ECHO",   "[message] [> file]", "Displays messages or writes them to a file.", cmd_echo },
     { "EXIT",   "",               "Quits the command interpreter.", cmd_exit },
     { "FORMAT", "C:",             "Formats drive C: and destroys all data on it.", cmd_format },

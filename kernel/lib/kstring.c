@@ -51,3 +51,48 @@ int strcmp(const char *left, const char *right)
 
     return (int)(unsigned char)*left - (int)(unsigned char)*right;
 }
+
+int strncmp(const char *left, const char *right, size_t count)
+{
+    for (size_t i = 0; i < count; i++) {
+        if (left[i] != right[i])
+            return (int)(unsigned char)left[i] - (int)(unsigned char)right[i];
+
+        if (left[i] == '\0')
+            return 0;
+    }
+
+    return 0;
+}
+
+int memcmp(const void *left, const void *right, size_t count)
+{
+    const uint8_t *a = (const uint8_t *)left;
+    const uint8_t *b = (const uint8_t *)right;
+
+    for (size_t i = 0; i < count; i++) {
+        if (a[i] != b[i])
+            return (int)a[i] - (int)b[i];
+    }
+
+    return 0;
+}
+
+void *memmove(void *dst, const void *src, size_t count)
+{
+    uint8_t *out = (uint8_t *)dst;
+    const uint8_t *in = (const uint8_t *)src;
+
+    if (out == in || count == 0)
+        return dst;
+
+    if (out < in) {
+        for (size_t i = 0; i < count; i++)
+            out[i] = in[i];
+    } else {
+        for (size_t i = count; i > 0; i--)
+            out[i - 1] = in[i - 1];
+    }
+
+    return dst;
+}
