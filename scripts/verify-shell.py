@@ -23,15 +23,26 @@ from qemu_harness import BUILD, QemuSession, apply_backspaces, report
 
 PROMPT_ROOT = "C:\\>"
 
-HELP_LINES = [
-    "CD            Displays the name of or changes the current directory.",
-    "CLS           Clears the screen.",
-    "DIR           Displays a list of files and subdirectories.",
-    "ECHO          Displays messages.",
-    "EXIT          Quits the command interpreter.",
-    "HELP          Provides help information for PavanOS commands.",
-    "VER           Displays the PavanOS version.",
+HELP_SUMMARIES = [
+    ("CD", "Displays the name of or changes the current directory."),
+    ("CHKDSK", "Checks the PavanFS volume for consistency problems."),
+    ("CLS", "Clears the screen."),
+    ("COPY", "Copies one file to another location."),
+    ("DEL", "Deletes one file."),
+    ("DIR", "Displays a list of files and subdirectories."),
+    ("ECHO", "Displays messages or writes them to a file."),
+    ("EXIT", "Quits the command interpreter."),
+    ("FORMAT", "Formats drive C: and destroys all data on it."),
+    ("HELP", "Provides help information for PavanOS commands."),
+    ("MD", "Creates a directory."),
+    ("MOVE", "Moves a file or renames a directory."),
+    ("RD", "Removes an empty directory."),
+    ("REN", "Renames a file."),
+    ("TYPE", "Displays the contents of a text file."),
+    ("VER", "Displays the PavanOS version."),
 ]
+
+HELP_LINES = [f"{name:<14}{summary}" for name, summary in HELP_SUMMARIES]
 
 
 def send_command(session: QemuSession, command: str, expect: str | None = None,
@@ -87,14 +98,15 @@ def main() -> int:
         chunk = send_command(session, "help", "Provides help information")
         lines = output_lines(chunk)
         missing = [line for line in HELP_LINES if line not in lines]
-        check("HELP lists all seven commands", not missing,
-              "; ".join(missing) if missing else "CD CLS DIR ECHO EXIT HELP VER")
+        check("HELP lists all sixteen commands", not missing,
+              "; ".join(missing) if missing else
+              " ".join(name for name, _ in HELP_SUMMARIES))
 
         # --- VER --------------------------------------------------------
         chunk = send_command(session, "ver", "PavanOS [Version")
         lines = output_lines(chunk)
         check("VER reports the PavanOS version",
-              "PavanOS [Version 0.3.0]" in lines,
+              "PavanOS [Version 0.4.0]" in lines,
               next((l for l in lines if "Version" in l), ""))
 
         # --- ECHO -------------------------------------------------------
@@ -208,7 +220,7 @@ def main() -> int:
 
         chunk = send_command(session, "ver", "PavanOS [Version")
         check("shell still works after an over-long line",
-              "PavanOS [Version 0.3.0]" in output_lines(chunk), "VER after overflow")
+              "PavanOS [Version 0.4.0]" in output_lines(chunk), "VER after overflow")
 
         # --- EXIT -------------------------------------------------------
         chunk = send_command(session, "exit", "Shell exited", timeout=8)

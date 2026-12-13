@@ -1,5 +1,6 @@
 /* Host-side unit tests for the in-memory file system backend. */
 
+#include <memfs.h>
 #include <vfs.h>
 
 #include <stdbool.h>
@@ -143,6 +144,8 @@ static void test_walk_and_path(void)
 
 int main(void)
 {
+    vfs_set_backend(&memfs_backend);
+
     test_sample_tree();
     test_iteration();
     test_mutation();

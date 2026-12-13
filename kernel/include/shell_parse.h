@@ -5,8 +5,11 @@
  * Command line tokenizer.
  *
  * Splits on spaces and tabs, honours double quotes so arguments may contain
- * spaces, and compacts the result in place. The line buffer is modified, so
- * pass a writable copy.
+ * spaces, and turns ">" and ">>" into their own argument tokens (ECHO uses
+ * them for output redirection).
+ *
+ * The line buffer is not modified: arguments are copied into the parser's
+ * static storage and stay valid until the next shell_parse call.
  */
 
 #define SHELL_MAX_ARGS 16

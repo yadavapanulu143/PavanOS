@@ -58,6 +58,17 @@ static void test_quotes(void)
     expect_args("multiple quoted args", "cd \"my docs\" \"sub dir\"", 3, "cd", "my docs", "sub dir");
 }
 
+static void test_redirection(void)
+{
+    expect_args("redirect token", "echo hi > OUT.TXT", 4, "echo", "hi", ">", "OUT.TXT");
+    expect_args("append token", "echo hi >> OUT.TXT", 4, "echo", "hi", ">>", "OUT.TXT");
+    expect_args("redirect without spaces", "echo hi>OUT.TXT", 4, "echo", "hi", ">", "OUT.TXT");
+    expect_args("append without spaces", "echo hi>>OUT.TXT", 4, "echo", "hi", ">>", "OUT.TXT");
+    expect_args("leading redirect", "> OUT.TXT", 2, ">", "OUT.TXT");
+    expect_args("quoted redirect is literal", "echo \"a>b\"", 2, "echo", "a>b");
+    expect_args("multiple redirects", "echo a > b > c", 6, "echo", "a", ">", "b", ">", "c");
+}
+
 static void test_limits(void)
 {
     char buffer[256];
@@ -84,6 +95,7 @@ int main(void)
 {
     test_basic();
     test_quotes();
+    test_redirection();
     test_limits();
 
     printf("%d checks, %d failures\n", checks, failures);

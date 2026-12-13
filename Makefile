@@ -28,12 +28,18 @@ OBJS := $(patsubst %.c,$(BUILD)/%.o,$(C_SOURCES)) \
 
 QEMU_COMMON := -m 256M -smp 2 -machine pc -vga std -k en-us -no-reboot
 
+# Raw IDE image for the persistent file system (16 MiB, PavanFS limit).
+DISK_IMG   := $(BUILD)/disk.img
+DISK_SIZE  := 16M
+DISK_ARGS  := -drive file=$(DISK_IMG),format=raw,if=ide,index=0
+
 HOST_CC     ?= gcc
 HOST_CFLAGS := -std=gnu11 -O2 -Wall -Wextra -Werror -Ikernel/include
 TEST_BIN    := $(BUILD)/tests
 
 .PHONY: all kernel iso run run-serial run-vnc debug verify verify-keyboard \
-        verify-shell fault-iso verify-faults test test-host test-qemu clean
+        verify-shell verify-disk fault-iso verify-faults test test-host \
+        test-qemu disk disk-fresh run-disk clean
 
 all: kernel
 
@@ -67,6 +73,10 @@ $(ISO): $(KERNEL_ELF) boot/grub.cfg
 run: $(ISO)
 	$(QEMU) -cdrom $(ISO) $(QEMU_COMMON) -display curses -serial mon:stdio
 
+# Interactive run with a persistent disk attached.
+run-disk: $(ISO) $(DISK_IMG)
+	$(QEMU) -cdrom $(ISO) $(DISK_ARGS) $(QEMU_COMMON) -display curses -serial mon:stdio
+
 # Serial console only (headless).
 run-serial: $(ISO)
 	$(QEMU) -cdrom $(ISO) $(QEMU_COMMON) -display none -serial mon:stdio
@@ -87,6 +97,26 @@ verify-keyboard: $(ISO)
 verify-shell: $(ISO)
 	python3 scripts/verify-shell.py $(ISO)
 
+# Disk image for the persistent file system: 16 MiB of zeros, formatted by the
+# guest with "FORMAT C:" (PavanFS v1 supports at most 32794 sectors).
+disk: $(DISK_IMG)
+
+$(DISK_IMG):
+	@mkdir -p $(BUILD)
+	@if command -v qemu-img >/dev/null 2>&1; then \
+		qemu-img create -f raw $@ $(DISK_SIZE) >/dev/null; \
+	else \
+		truncate -s $(DISK_SIZE) $@; \
+	fi
+	@echo "disk: $@ ($(DISK_SIZE) raw image)"
+
+disk-fresh:
+	rm -f $(DISK_IMG)
+	$(MAKE) disk
+
+verify-disk: $(ISO)
+	python3 scripts/verify-disk.py $(ISO)
+
 # Fault-injection builds: 3 = breakpoint, 14 = page fault on an unmapped address.
 fault-iso:
 	$(MAKE) BUILD=$(BUILD)/fault EXTRA_CFLAGS=-DPAVANOS_FAULT_TEST=3 iso
@@ -99,7 +129,7 @@ test: test-host test-qemu
 
 HOST_TESTS := $(TEST_BIN)/test_kb_translate $(TEST_BIN)/test_char_queue \
               $(TEST_BIN)/test_shell_parse $(TEST_BIN)/test_path \
-              $(TEST_BIN)/test_memfs
+              $(TEST_BIN)/test_memfs $(TEST_BIN)/test_block $(TEST_BIN)/test_pfs
 
 test-host: $(HOST_TESTS)
 	@for test in $(HOST_TESTS); do echo "== $$test"; $$test || exit 1; done
@@ -125,10 +155,20 @@ $(TEST_BIN)/test_memfs: tests/host/test_memfs.c kernel/fs/memfs.c kernel/fs/vfs.
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
 
+$(TEST_BIN)/test_block: tests/host/test_block.c kernel/fs/block.c
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
+
+$(TEST_BIN)/test_pfs: tests/host/test_pfs.c kernel/fs/pfs.c kernel/fs/block.c \
+                      kernel/fs/vfs.c kernel/lib/ascii.c
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
+
 test-qemu: $(ISO)
 	python3 scripts/verify-boot.py $(ISO)
 	python3 scripts/verify-keyboard.py $(ISO)
 	python3 scripts/verify-shell.py $(ISO)
+	python3 scripts/verify-disk.py $(ISO)
 	$(MAKE) fault-iso
 	python3 scripts/verify-faults.py $(BUILD)/fault/pavanos.iso $(BUILD)/fault-pf/pavanos.iso
 

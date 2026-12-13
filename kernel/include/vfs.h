@@ -5,20 +5,22 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <vfs_backend.h>
+
 /*
  * PavanOS file system interface.
  *
- * IMPORTANT: there is no disk driver yet. The only backend is the in-memory
- * tree in kernel/fs/memfs.c, seeded at boot with a fixed sample tree. Nothing
- * is persistent: changes disappear on reset, and free-space reporting is not
- * meaningful. A real block-device backend must implement this same header.
+ * The shell talks only to these functions. The installed backend decides where
+ * the data lives: PavanFS on the ATA disk (kernel/fs/pfs.c) for normal
+ * operation, or the in-memory test backend (kernel/fs/memfs.c) when no disk is
+ * present. Backends must implement kernel/include/vfs_backend.h.
  */
 
-#define VFS_INVALID (-1)
+void vfs_set_backend(const struct vfs_backend *backend);
+const struct vfs_backend *vfs_backend(void);
+const char *vfs_backend_name(void);
 
-typedef int vfs_node_t;
-
-/* Reset the backend and create the root directory plus the sample tree. */
+/* Reset or re-create the backend's contents (no-op for PavanFS). */
 void vfs_init(void);
 
 vfs_node_t vfs_root(void);
@@ -32,6 +34,20 @@ vfs_node_t vfs_create_file(vfs_node_t parent, const char *name, uint32_t size);
 const char *vfs_name(vfs_node_t node);
 bool vfs_is_dir(vfs_node_t node);
 uint32_t vfs_size(vfs_node_t node);
+
+int vfs_remove(vfs_node_t node);
+int vfs_rmdir(vfs_node_t node);
+int vfs_rename(vfs_node_t node, const char *newname);
+int vfs_move(vfs_node_t node, vfs_node_t newparent, const char *newname);
+int vfs_read(vfs_node_t node, uint32_t offset, void *buffer, uint32_t length);
+int vfs_write(vfs_node_t node, uint32_t offset, const void *buffer, uint32_t length);
+
+/* Free and total bytes; false when the backend cannot report them. */
+bool vfs_stats(uint32_t *free_bytes, uint32_t *total_bytes);
+
+/* Reason for the last failed backend call, and its user-facing message. */
+int vfs_last_error(void);
+const char *vfs_strerror(int error);
 
 /* Backend-independent helpers. */
 vfs_node_t vfs_walk(vfs_node_t start, const char *path);

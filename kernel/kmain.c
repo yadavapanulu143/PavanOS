@@ -6,10 +6,14 @@
  *   mb_info - physical address of the Multiboot information structure
  */
 
+#include <ata.h>
+#include <block.h>
 #include <console.h>
 #include <io.h>
 #include <isr.h>
 #include <keyboard.h>
+#include <memfs.h>
+#include <pfs.h>
 #include <pic.h>
 #include <shell.h>
 #include <stdint.h>
@@ -56,7 +60,33 @@ void kmain(uint32_t magic, uint32_t mb_info)
 
     __asm__ volatile("sti");
 
-    vfs_init();
+    /* Storage: probe the ATA disk, then mount PavanFS on it. Without a disk the
+     * shell falls back to the metadata-only in-memory backend. */
+    int disk = ata_init();
+
+    if (disk >= 0) {
+        struct block_device *dev = block_device_at(disk);
+
+        kprintf("Disk: ATA PIO %s, %u sectors (%u KiB)\n",
+                ata_model(), ata_sector_count(), ata_sector_count() / 2);
+
+        vfs_set_backend(pfs_backend());
+
+        if (pfs_mount(dev) == VFS_OK) {
+            kprintf("Filesystem: %s, %u KiB free of %u KiB\n",
+                    vfs_backend_name(), pfs_free_bytes() / 1024,
+                    pfs_total_bytes() / 1024);
+        } else {
+            kprintf("Filesystem: %s not formatted (run FORMAT C:)\n",
+                    vfs_backend_name());
+        }
+    } else {
+        kprintf("Disk: none (%s)\n", block_status_string(disk));
+        vfs_set_backend(&memfs_backend);
+        vfs_init();
+        kprintf("Filesystem: %s (not persistent)\n", vfs_backend_name());
+    }
+
     shell_run();
 
     /* EXIT returns here: keep servicing interrupts but do nothing else. */
