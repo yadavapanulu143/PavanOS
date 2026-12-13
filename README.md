@@ -851,7 +851,7 @@ plugged or removed; `MOUNT` lists every block device with its file system and
 ## Live USB boot
 
 Milestone 8 boots PavanOS from a pendrive written by Rufus, on BIOS and on UEFI
-machines. `make usb-image` produces a single 64 MiB file,
+machines. `make usb-image` produces a single 56 MiB file,
 `build/pavanos-usb.img`, with three independent layers:
 
 | Layer | Where | What it does |
@@ -868,7 +868,8 @@ with `scripts/mkfs_pfs.py`.
 
 ### Writing the stick with Rufus
 
-1. `make usb-image` and use **`build/pavanos-usb.img`** (64 MiB). That file is
+1. `make usb-image` and use **`build/pavanos-usb.img`** (56 MiB,
+   58720256 bytes). That file is
    the only artifact Rufus needs; do not point Rufus at `build/pavanos.iso`.
 2. In Rufus select that file, the target pendrive, and the **DD image** mode.
    Rufus usually offers "DD image" automatically for this file; if it asks,
@@ -884,8 +885,8 @@ The image written to the stick contains:
 |---|---|---|
 | Sector 0 | 512 bytes | MBR with GRUB `boot.img` and the partition table |
 | Sectors 1..573 | 292624 bytes | GRUB `core.img` (BIOS boot) |
-| Partition 1 (`usb0p1`, LBA 8192) | 36 MiB FAT32 | ESP: `\EFI\BOOT\BOOTX64.EFI`, `grub/grub.cfg`, `boot/grub-usb.cfg`, kernel, PavanFS image |
-| Partition 2 (`usb0p2`, LBA 81920) | 16 MiB | empty, formatted PavanFS volume, becomes `C:` |
+| Partition 1 (`usb0p1`, LBA 8192) | 36 MiB FAT32 (73728 sectors) | ESP: `\EFI\BOOT\BOOTX64.EFI`, `grub/grub.cfg`, `boot/grub-usb.cfg`, kernel, PavanFS image |
+| Partition 2 (`usb0p2`, LBA 81920) | 16 MiB (32768 sectors) | empty, formatted PavanFS volume, becomes `C:` |
 
 ### Booting the stick
 
