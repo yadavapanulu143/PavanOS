@@ -25,6 +25,23 @@ Everything is freestanding: `-ffreestanding -mno-red-zone -mcmodel=small
 -mgeneral-regs-only`, no libc, no SSE. Host tests compile the same sources with
 the host gcc, so kernel modules must not depend on kernel-only headers.
 
+## Workspace layout (OpenHands panel)
+
+The Cloud UI builds the Files tree, the Changes list and the commit log from
+the **runtime workspace root** (`/workspace`), not from the conversation's
+`working_dir`. A conversation created with a subdirectory working dir
+(`/workspace/project`) therefore leaves the panel empty even though the repo is
+fine: `/workspace` has no `.git`.
+
+Keep the repository at `/workspace`:
+
+- `git rev-parse --show-toplevel` must print `/workspace`.
+- Never nest the checkout in a subdirectory of the root.
+- `scripts/ensure-workspace-layout.sh` fixes a nested checkout (moves it to the
+  root, keeps the old path as a symlink to `/tmp/pavanos-cwd` so the
+  conversation's shell keeps a valid cwd, and excludes that link from git).
+  Run it at the start of a session if `git status` fails from `/workspace`.
+
 ## Layout
 
 ```
