@@ -88,6 +88,9 @@ IRQ_STUB 15, 47
 /* Software interrupt used by thread_yield(). */
 ISR_NOERR 48
 
+/* System call gate (DPL 3, set up in isr_init). */
+ISR_NOERR 128
+
 isr_common:
     pushq %rax
     pushq %rbx
@@ -148,3 +151,7 @@ isr_stub_table:
     .quad irq0,  irq1,  irq2,  irq3,  irq4,  irq5,  irq6,  irq7
     .quad irq8,  irq9,  irq10, irq11, irq12, irq13, irq14, irq15
     .quad isr48
+    .rept 79                            /* vectors 49-127: no stub, no gate */
+    .quad 0
+    .endr
+    .quad isr128

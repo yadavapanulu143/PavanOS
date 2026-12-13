@@ -11,7 +11,9 @@
 
 #include <io.h>
 #include <kstring.h>
+#include <keyboard.h>
 #include <pmm.h>
+#include <user.h>
 
 #define RFLAGS_IF 0x200ull
 
@@ -180,6 +182,59 @@ int thread_spawn(const char *name, void (*entry)(void *), void *arg)
     return (int)process->pid;
 }
 
+int thread_spawn_user(const char *name, const struct user_image *image,
+                      int *image_status)
+{
+    if (!scheduler_ready || image == NULL || !proc_name_valid(name))
+        return USER_EINVAL;
+
+    uint64_t flags = irq_save();
+    struct process *process =
+        create_thread(name, NULL, NULL, PROC_FLAG_USER, 0, false);
+
+    if (process == NULL) {
+        irq_restore(flags);
+        return proc_live_count(&procs) >= PROC_MAX ? USER_ENOSPC
+                                                   : USER_ENOMEM;
+    }
+
+    int rc = user_setup(process, image, image_status);
+
+    if (rc != USER_OK) {
+        pmm_free_pages((void *)(uintptr_t)process->stack_base,
+                       PROC_STACK_PAGES);
+        proc_release(&procs, process);
+        irq_restore(flags);
+        return rc;
+    }
+
+    keyboard_reset_reader();
+    sched_enqueue(&sched, process);
+    irq_restore(flags);
+
+    return (int)process->pid;
+}
+
+uint64_t thread_exit_current(struct interrupt_frame *frame, int status)
+{
+    if (!scheduler_ready || sched.current == NULL)
+        return 0;
+
+    sched.current->state = PROC_TERMINATED;
+    sched.current->exit_code = status;
+    sched_add_zombie(&sched, sched.current);
+
+    return thread_schedule_from_isr(frame, ISR_VECTOR_YIELD);
+}
+
+void thread_block_ticks(uint64_t ticks)
+{
+    if (!scheduler_ready)
+        return;
+
+    sched_block_ticks(&sched, ticks, sched.tick_count);
+}
+
 void thread_yield(void)
 {
     __asm__ volatile("int $48" : : : "memory");
@@ -208,6 +263,7 @@ void thread_exit(int status)
     if (sched.current != NULL) {
         sched.current->state = PROC_TERMINATED;
         sched.current->exit_code = status;
+        sched_add_zombie(&sched, sched.current);
     }
 
     irq_restore(flags);
@@ -303,6 +359,11 @@ static void thread_reap(void)
             continue;
         }
 
+        if ((zombie->flags & PROC_FLAG_USER) != 0) {
+            keyboard_release_reader((int)zombie->pid);
+            user_release(zombie);
+        }
+
         if (zombie->stack_base != 0 && zombie->stack_size != 0)
             pmm_free_pages((void *)(uintptr_t)zombie->stack_base,
                            zombie->stack_size / PMM_PAGE_SIZE);
@@ -347,6 +408,10 @@ static uint64_t thread_apply(struct scheduler *scheduler,
     decision.next->switches++;
     scheduler->current = decision.next;
     scheduler->stats.switches++;
+
+    /* Ring 3 needs its own page tables and kernel stack (TSS.RSP0); kernel
+     * threads get the kernel address space back. */
+    user_switch_to(decision.next);
 
     return decision.next->rsp;
 }

@@ -115,6 +115,10 @@ int vmm_unmap_range(struct vmm_space *space, uint64_t virt, uint64_t pages);
 int vmm_translate(struct vmm_space *space, uint64_t virt, uint64_t *phys);
 bool vmm_is_mapped(struct vmm_space *space, uint64_t virt);
 
+/* Create the PML4 slot of every window so it exists before any process
+ * copies the kernel half of the address space. */
+int vmm_reserve_windows(void);
+
 /* Reserve a page aligned virtual range from a window. */
 int vmm_window_alloc(const char *window, uint64_t size, uint64_t *virt);
 int vmm_window_free(const char *window, uint64_t virt, uint64_t size);

@@ -22,9 +22,14 @@ struct interrupt_frame {
     uint64_t ss;
 };
 
-/* Vector used by thread_yield(): a software interrupt with its own gate. */
+/* Vector used by thread_yield(): a software interrupt with its own gate.
+ * Only ring 0 may raise it: its gate has DPL 0. */
 #define ISR_VECTOR_YIELD 48
-#define ISR_VECTOR_COUNT 49
+
+/* System call vector. Its gate is the only one with DPL 3, so user code can
+ * raise exactly this one interrupt and nothing else. */
+#define ISR_VECTOR_SYSCALL 128
+#define ISR_VECTOR_COUNT 129
 
 typedef void (*irq_handler_fn)(void);
 
@@ -54,6 +59,17 @@ void isr_set_page_fault_hook(page_fault_hook_fn hook);
 
 /* Install the scheduler hook (timer and yield vector). */
 void isr_set_scheduler_hook(scheduler_hook_fn hook);
+
+/* System call hook (int 0x80). Returns the RSP to switch to, or 0. */
+typedef uint64_t (*syscall_hook_fn)(struct interrupt_frame *frame);
+void isr_set_syscall_hook(syscall_hook_fn hook);
+
+/* Exception raised while CS says ring 3. Returning a non-zero RSP switches
+ * to another task; returning 0 keeps the frame (used only if the hook is
+ * missing, in which case the kernel panics as before). */
+typedef uint64_t (*user_fault_hook_fn)(struct interrupt_frame *frame,
+                                       uint64_t vector);
+void isr_set_user_fault_hook(user_fault_hook_fn hook);
 
 /* Called from assembly for every exception and IRQ. Returns the stack pointer
  * of the thread to switch to, or 0 to return to the interrupted context. */

@@ -123,6 +123,9 @@ static struct vmm_window *window_for(uint64_t base, uint64_t size, uint32_t caps
     return NULL;
 }
 
+static uint64_t *table_entry(uint64_t *table, uint64_t index, bool create,
+                             bool *failed);
+
 int vmm_init(void)
 {
     kernel_space.pml4_phys = read_cr3() & VMM_ADDR_MASK;
@@ -152,6 +155,25 @@ int vmm_init(void)
 
     stats.windows = window_count;
     vmm_ready = true;
+
+    /* Each window gets its PML4 -> PDPT entry now, so a user address space
+     * created later inherits it by copying the kernel PML4. */
+    return vmm_reserve_windows();
+}
+
+int vmm_reserve_windows(void)
+{
+    if (!vmm_ready)
+        return VMM_ENOTREADY;
+
+    for (uint32_t i = 0; i < window_count; i++) {
+        bool failed = false;
+
+        if (table_entry(kernel_space.pml4, PML4_INDEX(windows[i].base), true,
+                        &failed) == NULL)
+            return VMM_ENOMEM;
+    }
+
     return VMM_OK;
 }
 

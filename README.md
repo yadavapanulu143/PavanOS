@@ -4,19 +4,20 @@ An independent x86-64 operating system with its own kernel, its own persistent
 file system and a Windows CMD-style command shell. No GUI: the system is
 text-only, using VGA text mode and a serial console for output.
 
-**Current milestone (8): live USB boot.** GRUB loads the kernel through
-Multiboot 1 on BIOS and Multiboot 2 on UEFI, the boot stub switches to 64-bit
-long mode with a 4 GiB identity map and a direct map, the kernel installs its
-own IDT, remaps the PIC, services the PS/2 keyboard on IRQ1 and the PIT on
-IRQ0, builds a physical page allocator from the firmware memory map, installs a
-paging layer with guarded map/unmap windows, runs a growable kernel heap with
-`kmalloc`/`kfree`, and schedules kernel threads: every task gets a 16 KiB
-stack and a process control block, the timer preempts it after a 3 tick slice
-and a round-robin scheduler picks the next one. The ATA disk and PavanFS from
-milestone 4, the xHCI driver and USB mass storage from milestone 7 and the
-shell still run on top of it, and milestone 8 adds a hybrid MBR image that
-boots from a pendrive written by Rufus, on BIOS and on UEFI machines that have
-no VGA text mode.
+**Current milestone (9): user mode and process isolation.** GRUB loads the
+kernel through Multiboot 1 on BIOS and Multiboot 2 on UEFI, the boot stub
+switches to 64-bit long mode with a 4 GiB identity map and a direct map, the
+kernel installs its own IDT, remaps the PIC, services the PS/2 keyboard on IRQ1
+and the PIT on IRQ0, builds a physical page allocator from the firmware memory
+map, installs a paging layer with guarded map/unmap windows, runs a growable
+kernel heap with `kmalloc`/`kfree`, and schedules tasks: every task gets a
+16 KiB stack and a process control block, the timer preempts it after a 3 tick
+slice and a round-robin scheduler picks the next one. Milestone 9 adds ring 3:
+a user program gets its own PML4, a private data page and a guarded stack, runs
+at CPL 3 and calls the kernel through `int 0x80`; a fault in user mode kills
+that process and nothing else. The ATA disk and PavanFS from milestone 4, the
+xHCI driver and USB mass storage from milestone 7, the hybrid USB image from
+milestone 8 and the shell still run on top of it.
 
 ```
 PAVANOS
@@ -29,6 +30,7 @@ Memory: 255 MiB usable, 65407 pages of 4 KiB, 65177 free
 Paging: 4 KiB pages, 4 windows, NX enabled
 Heap: 68 KiB mapped, 68 KiB free
 Tasks: round-robin, 100 Hz timer, 3 tick slice
+User mode: ring 3, int 0x80, 11 user programs, per-process page tables
 Disk: ATA PIO QEMU HARDDISK, 32768 sectors (16384 KiB)
 Filesystem: PavanFS, 16370 KiB free of 16371 KiB
 C:\>
@@ -578,6 +580,8 @@ kernel.
 | `START [task]` | Starts a kernel task, or lists the task names |
 | `KILL <pid>` | Terminates a task by pid; the idle and main threads are protected |
 | `SCHED` | Prints scheduler statistics |
+| `RUN [program]` | Lists the embedded ring 3 programs, or starts one |
+| `USERINFO` | Selectors, TSS, user layout and every user process with its CR3 and page count |
 | `RD path` | Removes an empty directory; refuses the current directory and its ancestors |
 | `TYPE file` | Prints a text file |
 | `COPY src [dst]` | Copies a file; an existing destination file is overwritten, a destination directory receives a copy with the source name |
@@ -614,6 +618,7 @@ make verify-shell     # drives every shell command against the memfs fallback
 make verify-disk      # ATA + PavanFS: format, file operations, reboot, corruption
 make verify-memory    # PMM/VMM/heap/DMA: boot report, MEM, MEMTEST, stress, leaks
 make verify-sched     # scheduler: timer, tasks, blocking, KILL, reaping, stress
+make verify-user      # ring 3: RUN, syscalls, fault isolation, address spaces, leaks
 make verify-usb       # xHCI + USB stick: enumeration, FORMAT, files, reboot, MOUNT
 make verify-faults    # fault-injection builds must report and halt, not reboot
 make usb-image        # build/pavanos-usb.img: hybrid MBR, GRUB BIOS + UEFI, FAT32
@@ -631,6 +636,7 @@ Writing the image to a stick and booting it: see **Live USB boot** below.
 | `verify-disk` | 45 checks over three boots of one raw image: ATA detection, unformatted volume, `FORMAT`, file create/read/append/copy/rename/delete/move, directory create/remove, CMD error messages, `CHKDSK`, reboot persistence, read-only session leaves the image byte-identical, corrupted superblock detected and recovered |
 | `verify-memory` | 32 checks: boot memory/paging/heap lines, `MEM` sections and windows, every `MEMTEST` stage, repeated runs leak nothing, 1000-page stress run, rejected parameters, and PavanFS still consistent afterwards (disposable 16 MiB image) |
 | `verify-sched` | 37 checks: scheduler boot line, `TASKLIST` (idle, main thread, boot stack), `SCHED` counters and a timer that really advances, `START` creating tasks whose tick counts grow, the shell staying responsive next to a busy loop, a blocked sleeper, an exiting task being reaped, `KILL` (running, blocked, idle, main, unknown, non-numeric, usage), stacks returned to the PMM, ABI stack alignment at entry, ten-task create/kill stress with no leak, and `HELP`/`MD`/`MEMTEST`/`VER` still working |
+| `verify-user` | 36 checks: the boot line, `USERINFO` before and after a run, `RUN` listing and rejection, `SYS_WRITE`/`GETPID`/`YIELD`/`SLEEP`/`EXIT` from ring 3, page fault and `#GP` containment, `SYS_READ` from the keyboard, two live processes with distinct CR3 values, `TASKLIST` task types, `KILL`, and page counts that stay flat across repeated runs, faults and kills |
 | `verify-usb` | 38 checks over four boots: xHCI detection, device enumeration, `USB`/`USBINFO` output, `FORMAT` on a stick, `PAVANFS1` superblock on the image, file create/read/copy, `CHKDSK`, reboot persistence, read-only session leaves the image byte-identical, `MOUNT` switching between the ATA disk and the stick, a controller with no device attached, and live mode keeping the internal ATA disk read-only while the stick owns `C:` |
 | `verify-faults` | `#BP` and `#PF` dumps with `CR2`, halting instead of rebooting |
 | `verify-usb-image` | one image, two boots: BIOS (GRUB 2 `boot.img`/`core.img` from the MBR) and UEFI (OVMF runs `BOOTX64.EFI`), then a third UEFI boot that counts lit pixels in the firmware framebuffer, because UEFI machines have no VGA text mode |
@@ -657,31 +663,39 @@ kernel/
                 multiboot.h, memmap.h, physmap.h, pmm.h, vmm.h, vrange.h,
                 heap.h, kheap.h, dma.h, proc.h, sched.h, thread.h, pit.h,
                 pci.h, pci_io.h, xhci.h, usb.h, usb_core.h, usb_msc.h,
-                usb_storage.h
+                usb_storage.h, syscall.h, user.h, user_image.h, uspace.h,
+                uptr.h
   arch/x86_64/  idt.c, isr_stubs.S, isr.c, pic.c, pci_io.c (0xCF8/0xCFC),
-                thread.c (stacks, frames, switch glue), thread_stub.S
+                thread.c (stacks, frames, switch glue), thread_stub.S,
+                syscall.c (int 0x80 dispatch), user.c (ring 3 setup,
+                iretq frame, fault containment)
   drivers/      vga.c, serial.c, keyboard.c, kb_translate.c, ata.c, pit.c,
                 xhci.c (host controller), usb_core.c (enumeration),
                 usb_storage.c (Bulk-Only Transport + SCSI)
   fs/           block.c (registry), vfs.c (dispatch + paths), pfs.c, memfs.c
   mm/           pmm.c (physical policy), vmm.c (paging windows), kheap.c
-                (kernel heap), dma.c (DMA buffers)
+                (kernel heap), dma.c (DMA buffers), uspace.c (per-process
+                address spaces)
   shell/        shell.c (prompt + line editor), shell_cmds.c (commands),
                 shell_mem.c (MEM, MEMTEST), shell_sched.c (TASKLIST, KILL,
                 START, SCHED and the built-in kernel tasks), shell_pci.c (PCI),
-                shell_usb.c (USB, USBINFO, MOUNT)
+                shell_usb.c (USB, USBINFO, MOUNT), shell_user.c (RUN,
+                USERINFO)
   lib/          console.c, kstring.c, ascii.c, path.c, shell_parse.c,
                 char_queue.c, memmap.c, physmap.c, vrange.c, heap.c, proc.c
                 (process table), sched.c (round-robin policy), pci.c (pure
                 config-space logic), usb.c (descriptors), usb_msc.c (BOT/SCSI
-                encoding)
+                encoding), uptr.c (user pointer arithmetic), user_image.c
+                (PEXE validation)
+user/           user.ld, runtime.h, runtime.c and eleven ring 3 programs
 tests/host/     test_kb_translate, test_char_queue, test_shell_parse,
                 test_path, test_memfs, test_block, test_pfs, test_memmap,
                 test_physmap, test_vrange, test_heap, test_proc, test_sched,
-                test_pit, test_pci, test_usb
-scripts/        qemu_harness.py, verify-boot.py, verify-keyboard.py,
-                verify-shell.py, verify-disk.py, verify-memory.py,
-                verify-sched.py, verify-usb.py, verify-faults.py
+                test_pit, test_pci, test_usb, test_uptr, test_user_image
+scripts/        qemu_harness.py, mkuser.py (PEXE images), verify-boot.py,
+                verify-keyboard.py, verify-shell.py, verify-disk.py,
+                verify-memory.py, verify-sched.py, verify-usb.py,
+                verify-user.py, verify-faults.py
 ```
 
 ## Boot flow
@@ -848,6 +862,171 @@ a controller register dump; `USB RESCAN` re-probes the ports after a device was
 plugged or removed; `MOUNT` lists every block device with its file system and
 `MOUNT n` switches drive `C:`.
 
+## User mode and process isolation
+
+Milestone 9 puts ring 3 to work. A user program is a flat image that the kernel
+embeds at build time, it runs with its own page table, it talks to the kernel
+only through `int 0x80`, and it can touch nothing outside its own pages. A
+fault in ring 3 kills that one process: the kernel prints a report, switches to
+the next task and keeps the shell alive.
+
+### Programs and images
+
+```
+user/
+  user.ld     text at 0x0000008000000000, data and bss above it, entry _start
+  runtime.h   system call numbers and wrappers
+  runtime.c   _start, uputs/uputn/uputhex, sys_write, sys_read, sys_exit, ...
+  hello.c getpid.c yield.c sleeper.c exiter.c faulter.c privtest.c kwrite.c
+  isolate.c spin.c echo.c
+```
+
+`scripts/mkuser.py` turns each ELF into a `PEXE` image: `nm` finds `_start`,
+`objcopy` extracts `.text` and `.data`, and the result is a 56 byte header
+followed by the page aligned text, padded to a page boundary. `mkuser.py table`
+then writes `build/user_images.c`, the array of `struct user_image` that the
+kernel links in, so a program is available to `RUN` without a file system.
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 4 | magic `PEXE` (`0x45584550`) |
+| 4 | 2 | version, 1 |
+| 6 | 2 | header size, 56 |
+| 8 | 8 | entry, absolute virtual address |
+| 16 | 8 | load address, must be `0x0000008000000000` |
+| 24 | 8 | text size, page aligned, mapped RX |
+| 32 | 8 | file size, bytes after the header |
+| 40 | 8 | memory size, data region including `.bss` |
+| 48 | 4 | flags, must be 0 |
+| 52 | 4 | reserved, must be 0 |
+
+`kernel/lib/user_image.c` validates that header against the bytes actually
+available (`user_image_validate()` is pure and unit tested on the host), so a
+truncated or malformed image is rejected with `USER_EBADIMAGE` instead of being
+mapped.
+
+### Address space layout
+
+Every process owns one PML4. The kernel half is copied from the kernel PML4 at
+creation time; the sub-tables are shared by pointer, so a mapping the kernel
+makes later inside its four windows is visible everywhere. PML4[1] belongs to
+the process and holds exactly three regions:
+
+| Range | Contents | Flags |
+|---|---|---|
+| `0x0000008000000000` | program text | present, user, NX off |
+| `0x0000008000100000` | one private data page, zeroed | present, write, user, NX |
+| `0x0000008000200000` | top of the stack, four pages below it | present, write, user, NX |
+| `0x00000080001F0000` | stack guard, never mapped | - |
+
+Everything below `0x0000008000000000` stays supervisor: the identity map, the
+direct map and the kernel windows. `uspace_user_range()` walks the process's
+own tables before the kernel touches a user pointer, so a call such as
+`SYS_WRITE` can never be tricked into reading kernel memory or into walking off
+the end of a mapping.
+
+### Entering ring 3
+
+`thread_spawn_user()` creates a normal PCB with `PROC_FLAG_USER`, and
+`user_setup()` builds the address space, maps the image, allocates the private
+data page and the four stack pages, writes a zero return address below the
+stack top, and lays out an `iretq` frame at the top of the 16 KiB kernel stack:
+
+```
+rip = entry      cs = 0x23 (user code, RPL 3)
+rsp = stack top  ss = 0x1b (user data, RPL 3)
+rflags = 0x202   (IF set, IOPL 0)
+```
+
+The first switch to that task therefore returns to ring 3 through `iretq`, and
+from then on the process is scheduled exactly like a kernel thread. The TSS
+`rsp0` points at the kernel stack, so every interrupt from ring 3 lands on a
+fresh kernel stack instead of the user one.
+
+### The system call ABI
+
+`int 0x80` uses an IDT gate with `DPL 3` (`IDT_FLAG_DPL3`). Arguments are in
+`rdi`, `rsi`, `rdx`; the result comes back in `rax`; the dispatch is in
+`kernel/arch/x86_64/syscall.c` and rejects any caller that is not a user
+process.
+
+| Number | Call | Arguments | Returns |
+|---|---|---|---|
+| 1 | `SYS_WRITE` | buffer, length | bytes written, or `-EFAULT` |
+| 2 | `SYS_READ` | buffer, length | bytes read, `0` when nothing is pending |
+| 3 | `SYS_EXIT` | status | does not return |
+| 4 | `SYS_YIELD` | - | `0`, after the scheduler ran |
+| 5 | `SYS_SLEEP` | milliseconds | `0` after the delay |
+| 6 | `SYS_GETPID` | - | the caller's pid |
+
+`SYS_EXIT`, `SYS_YIELD`, `SYS_SLEEP` and the fault path return the scheduler's
+decision instead of a value: the saved interrupt frame *is* the process state,
+and the return value is already stored in `frame->rax`.
+
+`SYS_READ` hands the console to the calling process until it exits
+(`keyboard_read_for()`), so keystrokes are not split between the shell's line
+editor and a running program. When the process is reaped the console returns to
+the shell.
+
+### Fault isolation
+
+An exception taken in ring 3 is not a kernel bug, so `user_fault()` treats it
+as a process death:
+
+```
+C:\>run faulter
+FAULT: writing to unmapped address 0x1000
+
+[7] USER FAULT: vector 14 (page fault), RIP=0x8000000047, error=0x7
+[7] faulting address 0x1000
+[7] FAULTER terminated (exit code -14), kernel continues
+```
+
+The report names the vector, the faulting `RIP`, the error code and, for a page
+fault, `CR2`. The exit code is the negated vector, so a script can tell a page
+fault (`-14`) from a general protection fault (`-13`). The process is queued as
+a zombie like any other exit, and the reaper frees its page tables, its private
+pages and its kernel stack. Faults taken in ring 0 still halt the kernel with
+the usual dump.
+
+The three demonstration programs cover the interesting cases: `faulter` writes
+to `0x1000`, `kwrite` writes to the kernel image at `0x100000`, and `privtest`
+executes `cli` at CPL 3, which raises `#GP` because `IOPL` is 0.
+
+### Shell commands
+
+| Command | Behaviour |
+|---|---|
+| `RUN [program]` | Lists the embedded programs with their sizes, or starts one in ring 3 |
+| `USERINFO` | Selectors, user layout, TSS, the calling task and every user process with its state, CR3 and page counts |
+
+```
+C:\> run
+  ECHO      4152 bytes
+  EXITER    4152 bytes
+  FAULTER   4152 bytes
+  GETPID    4152 bytes
+  HELLO     4152 bytes
+  ISOLATE   4152 bytes
+  KWRITE    4152 bytes
+  PRIVTEST  4152 bytes
+  SLEEPER   4152 bytes
+  SPIN      4152 bytes
+  YIELD     4152 bytes
+
+C:\> userinfo
+Privilege: ring 0 kernel, ring 3 user via int 0x80
+Selectors: kernel CS 0x8 DS 0x10, user CS 0x23 DS 0x1b
+TSS selector 0x28, RSP0 0x000000000018d000 (0 while the CPU runs in ring 0)
+Current task: PID 1 KERNEL (ring 0)
+User layout: code 0x0000008000000000, data 0x0000008000100000, stack 0x0000008000200000
+PID  Name      State      CR3               Entry              Pages
+  2  SPIN      READY      0x000000000018d000 0x0000008000000000      6
+```
+
+`TASKLIST` marks these tasks with a `user` type, `KILL` terminates them from
+the shell, and the same reaper that handles a normal exit frees their memory.
+
 ## Live USB boot
 
 Milestone 8 boots PavanOS from a pendrive written by Rufus, on BIOS and on UEFI
@@ -980,20 +1159,33 @@ window.
 - `COPY`/`MOVE` overwrite an existing destination file without asking.
 - No write-back cache, so every write costs a disk flush; fine for a shell, slow
   for bulk data.
-- Memory: one address space for everything (kernel and shell share it), no
-  user mode, no copy-on-write, no swap, no page reclaim, no NUMA. The kernel can
-  address 4 GiB of physical memory (2 MiB boot pages); RAM above that is
+- Memory: the shell and the kernel threads share the kernel address space, and
+  there is no copy-on-write, no swap, no page reclaim and no NUMA. The kernel
+  can address 4 GiB of physical memory (2 MiB boot pages); RAM above that is
   reported and ignored.
 - Page-table pages and heap pages are never returned to the PMM (the heap grows
   and keeps its pages), and at most 8 demand-paged regions and 64 free virtual
   ranges per window can exist at once.
-- Processes are kernel threads: one address space, ring 0 only, no user mode,
-  no `fork`/`exec`, no signals, no per-process memory protection. Every task can
-  reach every byte of the kernel.
-- The process table is a fixed array of 64 slots, stacks are a fixed 16 KiB
-  (four pages) and there is no stack guard page - an overflow is detected after
-  the fact by the canary at the bottom of the stack (`SCHED` reports it), not
-  prevented.
+- User mode is one flat image per process: no `fork`, no `exec`, no `wait`, no
+  signals, no shared memory, no threads inside a process, and the program is
+  embedded in the kernel at build time rather than loaded from PavanFS. A user
+  process has no file system access: only the six system calls in the table
+  above exist, and the only channel back to the shell is the console.
+- The user half is 512 GiB at a fixed base with a fixed layout: one text
+  region, one private data page and a four page stack, all at addresses the
+  program cannot change. There is no `brk`, no `mmap` and no way to ask for
+  more memory.
+- `SYS_READ` is polled, not blocking: a process that wants a whole line spins
+  with `SYS_YIELD`, and while a user process owns the console the shell's line
+  editor is locked out, so shell commands must wait for that process to exit.
+- Kernel threads still run in ring 0 with the kernel address space; only
+  processes created by `RUN` are isolated, and there is no way for a user
+  process to create another one.
+- The process table is a fixed array of 64 slots, kernel stacks are a fixed
+  16 KiB (four pages) and there is no guard page under a kernel stack - an
+  overflow is detected after the fact by the canary at the bottom of the stack
+  (`SCHED` reports it), not prevented. User stacks do have an unmapped guard
+  page below them.
 - Round robin only: no priorities, no deadline scheduling, no CPU affinity, no
   load balancing. A task that spins forever is only stopped by the preemption
   slice, and every task has the same weight.
@@ -1037,8 +1229,10 @@ window.
 
 ## Next milestone
 
-Not started; milestone 8 must be approved first. Natural candidates: user mode
-(ring 3 with a per-process address space, `int 0x80`/`syscall` entry and a
-loader for flat binaries), which builds directly on the PCB and the scheduler,
-or partition-aware volumes (`mount 1` selecting `usb0p2` instead of the whole
-stick) now that the block layer knows about slices.
+Not started; milestone 9 must be approved first. Natural candidates: loading a
+user program from PavanFS instead of embedding it (`RUN C:\HELLO.PEX`), which
+needs a small file system client in the kernel and a `SYS_OPEN`/`SYS_READ_FILE`
+pair, or a blocking `SYS_READ` with a proper wait queue so a process can wait
+for a key without spinning, or partition-aware volumes (`mount 1` selecting
+`usb0p2` instead of the whole stick) now that the block layer knows about
+slices.

@@ -12,6 +12,7 @@
 #include <bootinfo.h>
 #include <console.h>
 #include <dma.h>
+#include <gdt.h>
 #include <heap.h>
 #include <io.h>
 #include <isr.h>
@@ -27,6 +28,7 @@
 #include <shell.h>
 #include <stdint.h>
 #include <thread.h>
+#include <user.h>
 #include <usb_core.h>
 #include <usb_storage.h>
 #include <vfs.h>
@@ -109,6 +111,11 @@ void kmain(uint32_t magic, uint32_t mb_info)
     }
 
     isr_init();
+
+    /* Ring 3 selectors and the TSS (RSP0) are part of the privilege model,
+     * so they are installed before any task can be created. */
+    gdt_init();
+
     pic_remap(PIC_MASTER_OFFSET, PIC_SLAVE_OFFSET);
     pic_set_mask_all();
     irq_register(1, keyboard_handler);
@@ -165,6 +172,11 @@ void kmain(uint32_t magic, uint32_t mb_info)
         cpu_halt_forever();
     }
 
+    /* User mode: per-process page tables, int 0x80 and fault containment. */
+    if (user_init() != USER_OK) {
+        kprintf("User mode: unavailable (address space setup failed)\n");
+    }
+
     if (pit_init(THREAD_TIMER_HZ) != PIT_OK) {
         kprintf("Tasks: timer initialisation failed\n");
         cpu_halt_forever();
@@ -175,6 +187,12 @@ void kmain(uint32_t magic, uint32_t mb_info)
 
     kprintf("Tasks: round-robin, %u Hz timer, %u tick slice\n",
             pit_frequency(), (unsigned)SCHED_SLICE_TICKS);
+
+    if (user_ready())
+        kprintf("User mode: ring 3, int 0x80, %u user programs, "
+                "per-process page tables\n", user_image_total());
+    else
+        kprintf("User mode: unavailable\n");
 
 #if PAVANOS_FAULT_TEST == 3
     kprintf("Fault test: raising breakpoint\n");

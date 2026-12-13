@@ -16,6 +16,7 @@ make verify-disk    # ATA + PavanFS over three boots of one image
 make verify-memory  # PMM/VMM/heap/DMA, MEM + MEMTEST, stress, leaks
 make verify-sched   # scheduler: timer, TASKLIST/START/KILL/SCHED, reaping
 make verify-usb     # xHCI + USB stick: enumeration, FORMAT, files, MOUNT
+make verify-user    # ring 3: RUN, syscalls, fault isolation, no page leaks
 make verify-faults  # fault injection (#BP, #PF) must panic and halt
 make run-disk       # interactive boot with a disk image
 make run-usb        # interactive boot with a USB stick (qemu-xhci)
@@ -48,20 +49,27 @@ Keep the repository at `/workspace`:
 boot/            Multiboot 1 header, page tables, long mode, linker script
 kernel/kmain.c   boot sequence: console, IDT/PIC/keyboard, memory, threads,
                  timer, disk, shell
-kernel/arch/     idt.c, isr_stubs.S, isr.c, pic.c, thread.c, thread_stub.S
+kernel/arch/     idt.c, isr_stubs.S, isr.c, pic.c, thread.c, thread_stub.S,
+                 syscall.c (int 0x80), user.c (ring 3 setup, iretq, faults)
 kernel/drivers/  vga, serial, keyboard, kb_translate, ata (polled PIO), pit,
                  xhci (host controller), usb_core (enumeration),
                  usb_storage (Bulk-Only Transport + SCSI)
 kernel/fs/       block registry, vfs dispatch, pfs (disk), memfs (fallback)
-kernel/mm/       pmm (physical policy), vmm (paging), kheap, dma
+kernel/mm/       pmm (physical policy), vmm (paging), kheap, dma, uspace
+                 (per-process address spaces)
 kernel/lib/      pure helpers: kstring, ascii, path, shell_parse, char_queue,
                  memmap, physmap, vrange, heap, proc, sched, pci (config space),
-                 usb (descriptors), usb_msc (CBW/CSW/SCSI)  (host-testable)
+                 usb (descriptors), usb_msc (CBW/CSW/SCSI), uptr (user pointer
+                 arithmetic), user_image (PEXE header)  (host-testable)
 kernel/shell/    shell.c (line editor), shell_cmds.c, shell_mem.c (MEM/MEMTEST),
                  shell_sched.c (TASKLIST/KILL/START/SCHED + built-in tasks),
-                 shell_pci.c (PCI), shell_usb.c (USB/USBINFO/MOUNT)
+                 shell_pci.c (PCI), shell_usb.c (USB/USBINFO/MOUNT),
+                 shell_user.c (RUN/USERINFO)
+user/            user.ld, runtime.c/h and the ring 3 programs (PEXE images are
+                 built by scripts/mkuser.py and linked in as user_images.c)
 tests/host/      one test binary per kernel/lib or kernel/fs module
-scripts/         qemu_harness.py + verify-*.py driven by QEMU serial/sendkey
+scripts/         qemu_harness.py, mkuser.py + verify-*.py driven by QEMU
+                 serial/sendkey
 ```
 
 ## Invariants
@@ -103,6 +111,20 @@ scripts/         qemu_harness.py + verify-*.py driven by QEMU serial/sendkey
   index.
 - Shell errors follow CMD wording; `HELP` must list every command (the
   `verify-shell.py` table is the source of truth).
+- User processes: PML4[1] is the only slot a process owns; the kernel half is
+  copied from the kernel PML4 at creation. Never map below
+  `0x0000008000000000` for a process and never trust a user pointer without
+  `uspace_user_range()`.
+- `pmm_alloc_pages()`/`pmm_free_pages()` speak *physical* addresses (the low
+  4 GiB are identity mapped); `phys_to_virt()` is only for touching the direct
+  map. Passing a direct-map pointer to `pmm_free_pages()` silently drops the
+  page, which is how the user address spaces leaked once.
+- Anything that ends a process (SYS_EXIT, a ring 3 fault, KILL) must go through
+  `thread_exit_current()` or `sched_add_zombie()`; a terminated process that is
+  not queued as a zombie never gets its address space, stack or PCB back.
+- User images: text is RX, data and stack are RW/NX, the page below the stack
+  stays unmapped, and `user_setup()` is the only place that builds a ring 3
+  frame (`cs 0x23`, `ss 0x1b`, `rflags 0x202`, `RSP % 16 == 8`).
 
 ## Conventions
 

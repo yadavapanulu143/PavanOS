@@ -8,6 +8,7 @@
 /* 64-bit interrupt gate, present, DPL 0 */
 #define IDT_FLAG_PRESENT  0x80
 #define IDT_FLAG_DPL0     0x00
+#define IDT_FLAG_DPL3     0x60
 #define IDT_FLAG_INTERRUPT_GATE 0x0E
 
 struct idt_entry {

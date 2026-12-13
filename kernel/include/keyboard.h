@@ -13,7 +13,14 @@ void keyboard_handler(void);
 /* Consumer API used by the shell. */
 bool keyboard_has_input(void);
 int keyboard_read_char(void);                 /* -1 when empty */
-size_t keyboard_read(char *dst, size_t max);  /* returns chars copied */
+
+/* Console ownership: a user process that reads the keyboard takes the console
+ * away from the shell until it exits, so keystrokes are not split between
+ * two readers. */
+size_t keyboard_read_for(int pid, char *dst, size_t max);
+void keyboard_release_reader(int pid);
+void keyboard_reset_reader(void);
+int keyboard_console_owner(void);
 void keyboard_clear(void);
 
 #endif

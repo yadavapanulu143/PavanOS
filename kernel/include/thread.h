@@ -47,6 +47,22 @@ bool thread_active(void);
 /* Create a kernel thread; returns its pid or a negative THREAD_* code. */
 int thread_spawn(const char *name, void (*entry)(void *arg), void *arg);
 
+/* Create a user process from an embedded flat image; returns its pid or a
+ * negative USER_* code (see user.h). */
+struct user_image;
+int thread_spawn_user(const char *name, const struct user_image *image,
+                      int *image_status);
+
+/* Terminate the calling process with `status`, queue it for the reaper and
+ * switch to the next ready task. Returns the next task's stack pointer, or 0
+ * when the caller must continue (no scheduler). Called from the syscall ISR. */
+uint64_t thread_exit_current(struct interrupt_frame *frame, int status);
+
+/* Block the caller for `ticks` timer ticks. Must be called from an interrupt
+ * handler (interrupts disabled): the syscall path uses it and then lets the
+ * scheduler switch stacks. */
+void thread_block_ticks(uint64_t ticks);
+
 void thread_yield(void);
 void thread_sleep(uint64_t ticks);
 void thread_exit(int status) __attribute__((noreturn));

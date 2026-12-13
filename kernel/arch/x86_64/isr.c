@@ -15,6 +15,8 @@ extern void (*isr_stub_table[])(void);
 static irq_handler_fn irq_handlers[IRQ_COUNT];
 static page_fault_hook_fn page_fault_hook;
 static scheduler_hook_fn scheduler_hook;
+static syscall_hook_fn syscall_hook;
+static user_fault_hook_fn user_fault_hook;
 
 static const char *const exception_names[EXCEPTION_COUNT] = {
     "Divide Error",                    /* 0  */
@@ -83,9 +85,16 @@ void isr_init(void)
 {
     idt_init();
 
-    for (uint8_t vector = 0; vector < ISR_VECTOR_COUNT; vector++) {
-        idt_set_gate(vector, isr_stub_table[vector], 0,
-                     IDT_FLAG_PRESENT | IDT_FLAG_DPL0 | IDT_FLAG_INTERRUPT_GATE);
+    for (uint32_t vector = 0; vector < ISR_VECTOR_COUNT; vector++) {
+        if (isr_stub_table[vector] == 0)
+            continue;
+
+        /* The system call gate is the only one user code may invoke. */
+        uint8_t dpl = vector == ISR_VECTOR_SYSCALL ? IDT_FLAG_DPL3
+                                                   : IDT_FLAG_DPL0;
+
+        idt_set_gate((uint8_t)vector, isr_stub_table[vector], 0,
+                     IDT_FLAG_PRESENT | dpl | IDT_FLAG_INTERRUPT_GATE);
     }
 
     idt_load();
@@ -101,6 +110,16 @@ void isr_set_scheduler_hook(scheduler_hook_fn hook)
     scheduler_hook = hook;
 }
 
+void isr_set_syscall_hook(syscall_hook_fn hook)
+{
+    syscall_hook = hook;
+}
+
+void isr_set_user_fault_hook(user_fault_hook_fn hook)
+{
+    user_fault_hook = hook;
+}
+
 void irq_register(uint8_t irq, irq_handler_fn handler)
 {
     if (irq < IRQ_COUNT)
@@ -110,12 +129,31 @@ void irq_register(uint8_t irq, irq_handler_fn handler)
 uint64_t interrupt_dispatch(struct interrupt_frame *frame)
 {
     if (frame->vector < EXCEPTION_COUNT) {
+        /* Ring 3 faults are contained: the process dies, the kernel runs. */
+        if ((frame->cs & 3u) == 3u) {
+            if (user_fault_hook != 0)
+                return user_fault_hook(frame, frame->vector);
+
+            kprintf("\n*** user exception %u without a handler ***\n",
+                    (unsigned)frame->vector);
+            cpu_halt_forever();
+        }
+
         if (frame->vector == 14 && page_fault_hook != 0 &&
             page_fault_hook(read_cr2(), frame->error_code))
             return 0;
 
         exception_panic(frame);
         return 0;
+    }
+
+    if (frame->vector == ISR_VECTOR_SYSCALL) {
+        if (syscall_hook == 0) {
+            kprintf("\n*** int 0x80 without a handler ***\n");
+            cpu_halt_forever();
+        }
+
+        return syscall_hook(frame);
     }
 
     if (frame->vector == ISR_VECTOR_YIELD) {

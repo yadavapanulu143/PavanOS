@@ -990,12 +990,14 @@ const struct shell_command shell_commands[] = {
     { "PCI",    "[address]",      "Lists PCI devices or shows one device in detail.", cmd_pci },
     { "RD",     "[drive:]path",   "Removes an empty directory.", cmd_rd },
     { "REN",    "oldname newname", "Renames a file.", cmd_ren },
+    { "RUN",    "<program>",      "Starts a user program in ring 3.", cmd_run },
     { "SCHED",  "",               "Displays scheduler statistics.", cmd_sched },
     { "START",  "[task]",         "Starts a kernel task, or lists the task names.", cmd_start },
     { "TASKLIST", "",             "Displays the running tasks.", cmd_tasklist },
     { "TYPE",   "[drive:][path]name", "Displays the contents of a text file.", cmd_type },
     { "USB",    "[rescan]",       "Lists USB devices and storage volumes.", cmd_usb },
     { "USBINFO", "<device>",      "Shows one USB device and its controller.", cmd_usbinfo },
+    { "USERINFO", "",             "Shows ring 3 privilege and address space state.", cmd_userinfo },
     { "VER",    "",               "Displays the PavanOS version.", cmd_ver },
 };
 

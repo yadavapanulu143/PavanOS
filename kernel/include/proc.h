@@ -38,8 +38,9 @@ enum proc_state {
 
 /* Process flags. */
 #define PROC_FLAG_IDLE   0x1u   /* runs only when nothing else is ready */
-#define PROC_FLAG_KERNEL 0x2u   /* kernel thread (always true for now)  */
+#define PROC_FLAG_KERNEL 0x2u   /* kernel thread                        */
 #define PROC_FLAG_MAIN   0x4u   /* the boot context, never killed       */
+#define PROC_FLAG_USER   0x8u   /* user process: ring 3, own address space */
 
 /* First member of struct process: the entry stub receives a pointer to it. */
 struct thread_start {
@@ -63,6 +64,16 @@ struct process {
     uint32_t slice_ticks;     /* ticks used in the current slice               */
     uint32_t entry_align;     /* RSP % 16 observed when the thread started     */
     int32_t exit_code;
+
+    /* User processes (PROC_FLAG_USER); zero for kernel threads. */
+    uint64_t pml4_phys;       /* CR3 value while the process runs              */
+    uint64_t user_entry;      /* first instruction in ring 3                   */
+    uint64_t user_image_size; /* flat image size in bytes                      */
+    uint64_t user_stack_top;
+    uint64_t user_pages;      /* user pages owned (image, data, stack)         */
+    uint32_t parent_pid;
+    void *space;              /* struct uspace *                               */
+
     struct process *next;     /* ready queue link                              */
 };
 

@@ -54,24 +54,51 @@ bool keyboard_has_input(void)
     return !char_queue_empty(&queue);
 }
 
-int keyboard_read_char(void)
+/* pid of the user process that owns the console, -1 for the shell. */
+static int console_reader = -1;
+
+int keyboard_console_owner(void)
 {
-    char c;
-
-    if (!char_queue_pop(&queue, &c))
-        return -1;
-
-    return (int)(unsigned char)c;
+    return console_reader;
 }
 
-size_t keyboard_read(char *dst, size_t max)
+void keyboard_release_reader(int pid)
 {
+    if (console_reader == pid)
+        console_reader = -1;
+}
+
+void keyboard_reset_reader(void)
+{
+    console_reader = -1;
+}
+
+size_t keyboard_read_for(int pid, char *dst, size_t max)
+{
+    if (console_reader >= 0 && console_reader != pid)
+        return 0;
+
+    console_reader = pid;
+
     size_t count = 0;
 
     while (count < max && char_queue_pop(&queue, &dst[count]))
         count++;
 
     return count;
+}
+
+int keyboard_read_char(void)
+{
+    char c;
+
+    if (console_reader >= 0)
+        return -1;                  /* the console belongs to a user process */
+
+    if (!char_queue_pop(&queue, &c))
+        return -1;
+
+    return (int)(unsigned char)c;
 }
 
 void keyboard_clear(void)
