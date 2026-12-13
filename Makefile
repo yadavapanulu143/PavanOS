@@ -1,5 +1,9 @@
 # PavanOS build system - x86-64 freestanding kernel, Multiboot 1, GRUB ISO.
 
+# The generated .d files are included before the first rule, so the goal is
+# pinned explicitly instead of depending on include order.
+.DEFAULT_GOAL := all
+
 BUILD        := build
 KERNEL_ELF   := $(BUILD)/kernel.elf
 ISO          := $(BUILD)/pavanos.iso
