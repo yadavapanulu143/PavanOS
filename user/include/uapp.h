@@ -23,6 +23,7 @@
 #include <ustdlib.h>
 #include <ustring.h>
 #include <ufile.h>
+#include <uipc.h>
 #include <usys.h>
 
 #endif

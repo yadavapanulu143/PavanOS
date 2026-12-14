@@ -26,6 +26,19 @@ static inline long syscall3(long number, long a0, long a1, long a2)
     return result;
 }
 
+static inline long syscall4(long number, long a0, long a1, long a2, long a3)
+{
+    long result;
+    register long r10 __asm__("r10") = a3;
+
+    __asm__ volatile("int $0x80"
+                     : "=a"(result)
+                     : "a"(number), "D"(a0), "S"(a1), "d"(a2), "r"(r10)
+                     : "rcx", "r11", "memory");
+
+    return result;
+}
+
 long sys_write(const char *buffer, unsigned long length)
 {
     return syscall3(SYS_WRITE, (long)buffer, (long)length, 0);
@@ -68,9 +81,55 @@ long sys_spawn(const char *program, const char *const *argv, long argc)
     return syscall3(SYS_SPAWN, (long)program, (long)argv, argc);
 }
 
+long sys_spawn_fds(const char *program, const char *const *argv, long argc,
+                   const struct user_spawn_fds *fds)
+{
+    return syscall4(SYS_SPAWN_FDS, (long)program, (long)argv, argc, (long)fds);
+}
+
 long sys_waitpid(long pid, int *status, long flags)
 {
     return syscall3(SYS_WAIT, pid, (long)status, flags);
+}
+
+long sys_pipe(int fds[2])
+{
+    return syscall3(SYS_PIPE, (long)fds, 0, 0);
+}
+
+long sys_pipe_read(long fd, void *buffer, unsigned long length)
+{
+    return syscall3(SYS_PIPE_READ, fd, (long)buffer, (long)length);
+}
+
+long sys_pipe_write(long fd, const void *buffer, unsigned long length)
+{
+    return syscall3(SYS_PIPE_WRITE, fd, (long)buffer, (long)length);
+}
+
+long sys_dup(long fd)
+{
+    return syscall3(SYS_DUP, fd, 0, 0);
+}
+
+long sys_dup2(long fd, long newfd)
+{
+    return syscall3(SYS_DUP2, fd, newfd, 0);
+}
+
+long sys_mq_create(void)
+{
+    return syscall3(SYS_MQ_CREATE, 0, 0, 0);
+}
+
+long sys_mq_send(long fd, const void *message, unsigned long length)
+{
+    return syscall3(SYS_MQ_SEND, fd, (long)message, (long)length);
+}
+
+long sys_mq_recv(long fd, void *message, unsigned long capacity)
+{
+    return syscall3(SYS_MQ_RECV, fd, (long)message, (long)capacity);
 }
 
 long sys_heap_grow(unsigned long pages)

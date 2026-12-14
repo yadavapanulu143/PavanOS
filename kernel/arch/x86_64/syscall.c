@@ -14,8 +14,11 @@
 #include <syscall.h>
 
 #include <console.h>
+#include <fdtable.h>
 #include <gdt.h>
+#include <ipc.h>
 #include <keyboard.h>
+#include <kstring.h>
 #include <pit.h>
 #include <thread.h>
 #include <user.h>
@@ -32,10 +35,19 @@ static uint64_t sys_return(struct interrupt_frame *frame, int64_t value)
     return 0;
 }
 
+static uint64_t sys_pipe_write_common(struct process *process,
+                                      struct interrupt_frame *frame, int fd,
+                                      uint64_t buffer, uint64_t length,
+                                      uint64_t restart_number);
+
 static uint64_t sys_write(struct process *process, struct interrupt_frame *frame)
 {
     uint64_t buffer = frame->rdi;
     uint64_t length = frame->rsi;
+
+    if (process->stdout_fd >= 0)
+        return sys_pipe_write_common(process, frame, process->stdout_fd,
+                                     buffer, length, SYS_WRITE);
 
     if (length > SYS_IO_MAX)
         length = SYS_IO_MAX;
@@ -87,6 +99,12 @@ static bool syscall_restartable(const struct process *process,
     return first == 0xCD && second == 0x80;
 }
 
+static uint64_t sys_pipe_read_common(struct process *process,
+                                     struct interrupt_frame *frame, int fd,
+                                     uint64_t buffer, uint64_t length,
+                                     bool timed, uint64_t milliseconds,
+                                     uint64_t restart_number);
+
 /* SYS_READ / SYS_READ_TIMEOUT.
  *
  * If data is queued the call returns it immediately (possibly a partial read).
@@ -101,6 +119,12 @@ static uint64_t sys_read_common(struct process *process,
     uint64_t length = frame->rsi;
     uint64_t milliseconds = timed ? frame->rdx : 0;
     struct uspace *space = (struct uspace *)process->space;
+
+    if (process->stdin_fd >= 0)
+        return sys_pipe_read_common(process, frame, process->stdin_fd,
+                                    frame->rdi, frame->rsi, timed,
+                                    timed ? frame->rdx : 0,
+                                    timed ? SYS_READ_TIMEOUT : SYS_READ);
 
     if (length == 0)
         return sys_return(frame, 0);
@@ -202,6 +226,389 @@ static uint64_t sys_read_timeout(struct process *process,
 /* SYS_HEAP_GROW: map `pages` more 4 KiB pages at the top of the caller's heap
  * window and return the new total.  The kernel chooses the address; the user
  * never supplies one, so a process cannot ask for an arbitrary mapping. */
+static uint64_t deadline_after_ms(uint64_t milliseconds)
+{
+    uint32_t hz = pit_frequency();
+
+    if (hz == 0)
+        hz = 100;
+
+    if (milliseconds > 0xFFFFFFFFull)
+        milliseconds = 0xFFFFFFFFull;
+
+    uint64_t ticks = (milliseconds * hz + 999u) / 1000u;
+
+    if (ticks == 0)
+        ticks = 1;
+
+    uint64_t now = thread_now_ticks();
+    uint64_t deadline = now + ticks;
+
+    return deadline < now ? (uint64_t)-1 : deadline;
+}
+
+static uint64_t fd_error(int rc)
+{
+    switch (rc) {
+    case FD_EBADF: return -SYS_EBADF;
+    case FD_ENOSPC: return -SYS_EMFILE;
+    case FD_EINVAL:
+    default: return -SYS_EINVAL;
+    }
+}
+
+/* Shared pipe read path for SYS_PIPE_READ and a SYS_READ redirected to a
+ * stdin descriptor.  A zero-byte read succeeds immediately; an empty pipe
+ * blocks while a writer exists and returns EOF once every writer closed. */
+static uint64_t sys_pipe_read_common(struct process *process,
+                                     struct interrupt_frame *frame, int fd,
+                                     uint64_t buffer, uint64_t length,
+                                     bool timed, uint64_t milliseconds,
+                                     uint64_t restart_number)
+{
+    struct uspace *space = (struct uspace *)process->space;
+    struct fd_entry *entry = fd_get(&process->fds, fd);
+
+    if (entry == NULL || entry->kind != FD_KIND_PIPE ||
+        (entry->access & FD_ACCESS_READ) == 0)
+        return sys_return(frame, -SYS_EBADF);
+
+    if (length == 0)
+        return sys_return(frame, 0);
+
+    if (length > SYS_IO_MAX)
+        length = SYS_IO_MAX;
+
+    if (!uspace_user_range(space, buffer, length, true))
+        return sys_return(frame, -SYS_EFAULT);
+
+    if (process->wait_timed_out) {
+        process->wait_timed_out = false;
+        process->wait_deadline = 0;
+        process->wait_progress = 0;
+        return sys_return(frame, -SYS_EAGAIN);
+    }
+
+    if (!timed) {
+        process->wait_deadline = 0;
+        process->wait_timed_out = false;
+    }
+
+    uint64_t deadline = process->wait_deadline;
+
+    if (deadline == 0 && timed && milliseconds > 0)
+        deadline = process->wait_deadline = deadline_after_ms(milliseconds);
+
+    uint32_t available = ipc_pipe_available(entry->object);
+
+    if (available > 0) {
+        if (available > length)
+            available = (uint32_t)length;
+
+        uint32_t copied = ipc_pipe_read(entry->object,
+                                        (void *)(uintptr_t)buffer, available);
+
+        process->wait_deadline = 0;
+        process->wait_timed_out = false;
+        process->wait_progress = 0;
+        (void)thread_wake_queue_one(ipc_pipe_write_queue(entry->object));
+        return sys_return(frame, (int64_t)copied);
+    }
+
+    if (ipc_pipe_write_refs(entry->object) == 0) {
+        process->wait_deadline = 0;
+        process->wait_timed_out = false;
+        process->wait_progress = 0;
+        return sys_return(frame, 0);
+    }
+
+    if (timed && milliseconds == 0 && process->wait_deadline == 0)
+        return sys_return(frame, -SYS_EAGAIN);
+
+    if (deadline != 0 && deadline <= thread_now_ticks()) {
+        process->wait_deadline = 0;
+        process->wait_timed_out = false;
+        process->wait_progress = 0;
+        return sys_return(frame, -SYS_EAGAIN);
+    }
+
+    if (!syscall_restartable(process, frame)) {
+        process->wait_deadline = 0;
+        process->wait_progress = 0;
+        return sys_return(frame, -SYS_EINVAL);
+    }
+
+    process->wait_progress = 0;
+
+    if (!thread_block_on_queue(ipc_pipe_read_queue(entry->object), deadline)) {
+        process->wait_deadline = 0;
+        process->wait_progress = 0;
+        return sys_return(frame, -SYS_EINVAL);
+    }
+
+    frame->rip -= 2;
+    frame->rax = restart_number;
+    return thread_schedule_from_isr(frame, ISR_VECTOR_YIELD);
+}
+
+static uint64_t sys_pipe_read(struct process *process,
+                              struct interrupt_frame *frame)
+{
+    return sys_pipe_read_common(process, frame, (int)frame->rdi, frame->rsi,
+                                frame->rdx, false, 0, SYS_PIPE_READ);
+}
+
+/* Shared pipe write path.  `wait_progress` lets a restarted write continue
+ * after the bytes that already fit, so a large write is never duplicated. */
+static uint64_t sys_pipe_write_common(struct process *process,
+                                      struct interrupt_frame *frame, int fd,
+                                      uint64_t buffer, uint64_t length,
+                                      uint64_t restart_number)
+{
+    struct uspace *space = (struct uspace *)process->space;
+    struct fd_entry *entry = fd_get(&process->fds, fd);
+
+    if (entry == NULL || entry->kind != FD_KIND_PIPE ||
+        (entry->access & FD_ACCESS_WRITE) == 0)
+        return sys_return(frame, -SYS_EBADF);
+
+    if (length == 0)
+        return sys_return(frame, 0);
+
+    if (length > SYS_IO_MAX)
+        length = SYS_IO_MAX;
+
+    if (!uspace_user_range(space, buffer, length, false))
+        return sys_return(frame, -SYS_EFAULT);
+
+    uint64_t progress = process->wait_progress;
+
+    if (progress > length)
+        progress = 0;
+
+    for (;;) {
+        if (ipc_pipe_read_refs(entry->object) == 0) {
+            process->wait_progress = 0;
+            return sys_return(frame, progress > 0 ? (int64_t)progress
+                                                  : -SYS_EPIPE);
+        }
+
+        uint32_t space_left = ipc_pipe_space(entry->object);
+
+        if (space_left > 0) {
+            uint64_t remaining = length - progress;
+
+            if (remaining > space_left)
+                remaining = space_left;
+
+            uint32_t copied = ipc_pipe_write(
+                entry->object, (const void *)(uintptr_t)(buffer + progress),
+                (uint32_t)remaining);
+
+            progress += copied;
+            (void)thread_wake_queue_one(ipc_pipe_read_queue(entry->object));
+
+            if (progress == length) {
+                process->wait_progress = 0;
+                return sys_return(frame, (int64_t)progress);
+            }
+
+            continue;
+        }
+
+        if (!syscall_restartable(process, frame)) {
+            process->wait_progress = 0;
+            return sys_return(frame, -SYS_EINVAL);
+        }
+
+        process->wait_progress = progress;
+
+        if (!thread_block_on_queue(ipc_pipe_write_queue(entry->object), 0)) {
+            process->wait_progress = 0;
+            return sys_return(frame, -SYS_EINVAL);
+        }
+
+        frame->rip -= 2;
+        frame->rax = restart_number;
+        return thread_schedule_from_isr(frame, ISR_VECTOR_YIELD);
+    }
+}
+
+static uint64_t sys_pipe_write(struct process *process,
+                               struct interrupt_frame *frame)
+{
+    return sys_pipe_write_common(process, frame, (int)frame->rdi, frame->rsi,
+                                 frame->rdx, SYS_PIPE_WRITE);
+}
+
+static uint64_t sys_pipe_create(struct process *process,
+                                struct interrupt_frame *frame)
+{
+    uint64_t upointer = frame->rdi;
+
+    if (!uspace_user_range((const struct uspace *)process->space, upointer,
+                           2u * sizeof(int32_t), true))
+        return sys_return(frame, -SYS_EFAULT);
+
+    int object = ipc_pipe_create();
+
+    if (object < 0)
+        return sys_return(frame, -SYS_ENOSPC);
+
+    int read_fd = fd_alloc_object(&process->fds, object, FD_KIND_PIPE,
+                                  FD_ACCESS_READ, 0);
+
+    if (read_fd < 0) {
+        (void)ipc_pipe_release(object, false);
+        return sys_return(frame, fd_error(read_fd));
+    }
+
+    ipc_pipe_retain(object, false);
+
+    int write_fd = fd_alloc_object(&process->fds, object, FD_KIND_PIPE,
+                                   FD_ACCESS_WRITE, 0);
+
+    if (write_fd < 0) {
+        (void)user_fs_close_fd(process, read_fd);
+        return sys_return(frame, fd_error(write_fd));
+    }
+
+    ipc_pipe_retain(object, true);
+
+    int32_t result[2] = { read_fd, write_fd };
+    memcpy((void *)(uintptr_t)upointer, result, sizeof(result));
+    return sys_return(frame, 0);
+}
+
+static uint64_t sys_dup(struct process *process, struct interrupt_frame *frame)
+{
+    int rc = user_fs_dup(process, (int)frame->rdi, -1);
+
+    return sys_return(frame, rc >= 0 ? rc : (int64_t)fd_error(rc));
+}
+
+static uint64_t sys_dup2(struct process *process, struct interrupt_frame *frame)
+{
+    int64_t newfd = (int64_t)frame->rsi;
+
+    if (newfd < 0 || newfd >= FD_MAX)
+        return sys_return(frame, -SYS_EINVAL);
+
+    int rc = user_fs_dup(process, (int)frame->rdi, (int)newfd);
+
+    return sys_return(frame, rc >= 0 ? rc : (int64_t)fd_error(rc));
+}
+
+static uint64_t sys_mq_create(struct process *process,
+                              struct interrupt_frame *frame)
+{
+    int object = ipc_queue_create();
+
+    if (object < 0)
+        return sys_return(frame, -SYS_ENOSPC);
+
+    int fd = fd_alloc_object(&process->fds, object, FD_KIND_MQ,
+                             FD_ACCESS_READ | FD_ACCESS_WRITE, 0);
+
+    if (fd < 0) {
+        ipc_queue_release(object);
+        return sys_return(frame, fd_error(fd));
+    }
+
+    ipc_queue_retain(object);
+    return sys_return(frame, fd);
+}
+
+static uint64_t sys_mq_send(struct process *process,
+                            struct interrupt_frame *frame)
+{
+    int fd = (int)frame->rdi;
+    uint64_t buffer = frame->rsi;
+    uint64_t length = frame->rdx;
+    struct fd_entry *entry = fd_get(&process->fds, fd);
+
+    if (entry == NULL || entry->kind != FD_KIND_MQ ||
+        (entry->access & FD_ACCESS_WRITE) == 0)
+        return sys_return(frame, -SYS_EBADF);
+
+    if (length == 0 || length > IPC_MESSAGE_MAX)
+        return sys_return(frame, -SYS_EMSGSIZE);
+
+    if (!uspace_user_range((const struct uspace *)process->space, buffer,
+                           length, false))
+        return sys_return(frame, -SYS_EFAULT);
+
+    for (;;) {
+        int rc = ipc_queue_send(entry->object,
+                                (const void *)(uintptr_t)buffer,
+                                (uint32_t)length);
+
+        if (rc == 0) {
+            (void)thread_wake_queue_one(ipc_queue_receive_queue(entry->object));
+            return sys_return(frame, 0);
+        }
+
+        if (rc != -SYS_EAGAIN)
+            return sys_return(frame, rc);
+
+        if (!syscall_restartable(process, frame))
+            return sys_return(frame, -SYS_EINVAL);
+
+        if (!thread_block_on_queue(ipc_queue_send_queue(entry->object), 0))
+            return sys_return(frame, -SYS_EINVAL);
+
+        frame->rip -= 2;
+        frame->rax = SYS_MQ_SEND;
+        return thread_schedule_from_isr(frame, ISR_VECTOR_YIELD);
+    }
+}
+
+static uint64_t sys_mq_receive(struct process *process,
+                               struct interrupt_frame *frame)
+{
+    int fd = (int)frame->rdi;
+    uint64_t buffer = frame->rsi;
+    uint64_t capacity = frame->rdx;
+    struct fd_entry *entry = fd_get(&process->fds, fd);
+
+    if (entry == NULL || entry->kind != FD_KIND_MQ ||
+        (entry->access & FD_ACCESS_READ) == 0)
+        return sys_return(frame, -SYS_EBADF);
+
+    if (capacity == 0)
+        return sys_return(frame, -SYS_EMSGSIZE);
+
+    if (capacity > SYS_IO_MAX)
+        capacity = SYS_IO_MAX;
+
+    if (!uspace_user_range((const struct uspace *)process->space, buffer,
+                           capacity, true))
+        return sys_return(frame, -SYS_EFAULT);
+
+    for (;;) {
+        int rc = ipc_queue_receive(entry->object, (void *)(uintptr_t)buffer,
+                                   (uint32_t)capacity);
+
+        if (rc >= 0) {
+            (void)thread_wake_queue_one(ipc_queue_send_queue(entry->object));
+            return sys_return(frame, rc);
+        }
+
+        if (rc != -SYS_EAGAIN)
+            return sys_return(frame, rc);
+
+        if (!syscall_restartable(process, frame))
+            return sys_return(frame, -SYS_EINVAL);
+
+        if (!thread_block_on_queue(ipc_queue_receive_queue(entry->object), 0))
+            return sys_return(frame, -SYS_EINVAL);
+
+        frame->rip -= 2;
+        frame->rax = SYS_MQ_RECV;
+        return thread_schedule_from_isr(frame, ISR_VECTOR_YIELD);
+    }
+}
+
 static uint64_t sys_heap_grow(struct process *process,
                               struct interrupt_frame *frame)
 {
@@ -355,6 +762,35 @@ uint64_t syscall_dispatch(struct interrupt_frame *frame)
     case SYS_SPAWN:
         return sys_return(frame, user_exec_dispatch(process, frame->rdi,
                                                     frame->rsi, frame->rdx));
+
+    case SYS_SPAWN_FDS:
+        return sys_return(frame, user_exec_dispatch_fds(process, frame->rdi,
+                                                        frame->rsi, frame->rdx,
+                                                        frame->r10));
+
+    case SYS_PIPE:
+        return sys_pipe_create(process, frame);
+
+    case SYS_PIPE_READ:
+        return sys_pipe_read(process, frame);
+
+    case SYS_PIPE_WRITE:
+        return sys_pipe_write(process, frame);
+
+    case SYS_DUP:
+        return sys_dup(process, frame);
+
+    case SYS_DUP2:
+        return sys_dup2(process, frame);
+
+    case SYS_MQ_CREATE:
+        return sys_mq_create(process, frame);
+
+    case SYS_MQ_SEND:
+        return sys_mq_send(process, frame);
+
+    case SYS_MQ_RECV:
+        return sys_mq_receive(process, frame);
 
     case SYS_WAIT:
         return sys_wait(process, frame);

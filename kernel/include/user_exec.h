@@ -21,9 +21,22 @@
 int user_exec_spawn(const char *program, int argc, const char *const *argv,
                     int *detail);
 
+/* Same, with descriptors inherited by the child.  Seeds do not own a
+ * reference; the child install retains one. */
+int user_exec_spawn_seeded(const char *program, int argc,
+                           const char *const *argv,
+                           const struct fd_seed *seeds, int seed_count,
+                           int stdin_fd, int stdout_fd, int *detail);
+
 /* SYS_SPAWN: copy the name and argv out of user memory, then spawn. Returns
  * the child pid or a negative SYS_* error. */
 int64_t user_exec_dispatch(struct process *caller, uint64_t program_ptr,
                            uint64_t argv_ptr, uint64_t argc);
+
+/* SYS_SPAWN_FDS: like SYS_SPAWN, plus a user_spawn_fds structure whose
+ * descriptors are copied from the caller. */
+int64_t user_exec_dispatch_fds(struct process *caller, uint64_t program_ptr,
+                               uint64_t argv_ptr, uint64_t argc,
+                               uint64_t fds_ptr);
 
 #endif

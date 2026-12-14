@@ -36,8 +36,10 @@ HELP_SUMMARIES = [
     ("ECHO", "Displays messages or writes them to a file."),
     ("EXEC", "Loads a PEXE or ELF64 executable from a file."),
     ("EXIT", "Quits the command interpreter."),
+    ("FIND", "Prints lines from a pipeline containing text."),
     ("FORMAT", "Formats drive C: and destroys all data on it."),
     ("HELP", "Provides help information for PavanOS commands."),
+    ("IPC", "Displays pipe and message queue statistics."),
     ("KILL", "Terminates a task by process id."),
     ("MD", "Creates a directory."),
     ("MEM", "Displays physical and virtual memory statistics."),
@@ -115,7 +117,7 @@ def main() -> int:
         chunk = send_command(session, "help", "Provides help information")
         lines = output_lines(chunk)
         missing = [line for line in HELP_LINES if line not in lines]
-        check("HELP lists all thirty-two commands", not missing,
+        check("HELP lists all thirty-four commands", not missing,
               "; ".join(missing) if missing else
               " ".join(name for name, _ in HELP_SUMMARIES))
 

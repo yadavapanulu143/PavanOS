@@ -304,7 +304,10 @@ int sched_kill(struct scheduler *sched, uint32_t pid)
 
     victim->wake_tick = 0;
     victim->wait_deadline = 0;
+    victim->wait_progress = 0;
     victim->wait_timed_out = false;
+    victim->stdin_fd = -1;
+    victim->stdout_fd = -1;
 
     sched->stats.kills++;
     return SCHED_OK;

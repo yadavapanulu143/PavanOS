@@ -37,6 +37,13 @@ int64_t user_fs_dispatch(struct process *process, uint64_t number, uint64_t arg0
 /* Close every handle of a process that is being reaped. */
 void user_fs_release(struct process *process);
 
+/* Duplicate a descriptor (newfd < 0 means the lowest free slot).  IPC
+ * references are retained for the new descriptor. */
+int user_fs_dup(struct process *process, int oldfd, int newfd);
+
+/* Release one descriptor, including any IPC reference it owns. */
+int user_fs_close_fd(struct process *process, int fd);
+
 /* Close handles to a node that was removed, in every live process. */
 void user_fs_invalidate_node(vfs_node_t node);
 

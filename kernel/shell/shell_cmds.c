@@ -5,13 +5,22 @@
 #include <ascii.h>
 #include <ata.h>
 #include <block.h>
+#include <elf.h>
+#include <fdtable.h>
+#include <ipc.h>
 #include <console.h>
 #include <io.h>
 #include <keyboard.h>
 #include <kstring.h>
 #include <path.h>
 #include <pfs.h>
+#include <proc.h>
+#include <sched.h>
 #include <stdint.h>
+#include <thread.h>
+#include <user.h>
+#include <user_exec.h>
+#include <user_image.h>
 #include <vfs.h>
 #include <volumes.h>
 #include <version.h>
@@ -971,6 +980,514 @@ static int cmd_ver(struct shell_state *state, const struct shell_args *args)
     return SHELL_CONTINUE;
 }
 
+static int cmd_ipc(struct shell_state *state, const struct shell_args *args)
+{
+    (void)state;
+    (void)args;
+
+    const struct ipc_stats *stats = ipc_stats_get();
+    unsigned active_pipes = 0;
+    unsigned active_queues = 0;
+
+    for (int i = 0; i < IPC_MAX_PIPES; i++) {
+        if (ipc_pipe_valid(i))
+            active_pipes++;
+    }
+
+    for (int i = 0; i < IPC_MAX_QUEUES; i++) {
+        if (ipc_queue_valid(i))
+            active_queues++;
+    }
+
+    kprintf("IPC objects: %u pipes active, %u queues active\n",
+            active_pipes, active_queues);
+    kprintf("Pipes:   created %u, destroyed %u, bytes written %u, read %u\n",
+            (unsigned)stats->pipes_created,
+            (unsigned)stats->pipes_destroyed,
+            (unsigned)stats->pipe_bytes_written,
+            (unsigned)stats->pipe_bytes_read);
+    kprintf("Queues:  created %u, destroyed %u, sent %u, received %u\n",
+            (unsigned)stats->queues_created,
+            (unsigned)stats->queues_destroyed,
+            (unsigned)stats->messages_sent,
+            (unsigned)stats->messages_received);
+    kprintf("Limits:  %u pipes x %u bytes\n",
+            (unsigned)IPC_MAX_PIPES, (unsigned)IPC_PIPE_CAPACITY);
+    kprintf("         %u queues x %u messages x %u bytes\n",
+            (unsigned)IPC_MAX_QUEUES, (unsigned)IPC_QUEUE_MAX_MESSAGES,
+            (unsigned)IPC_MESSAGE_MAX);
+
+    return SHELL_CONTINUE;
+}
+
+static int cmd_find(struct shell_state *state, const struct shell_args *args)
+{
+    if (args->count < 2) {
+        kprintf("The syntax of the command is incorrect.\n");
+        return SHELL_CONTINUE;
+    }
+
+    if (state->input == NULL) {
+        kprintf("FIND: no pipeline input.\n");
+        return SHELL_CONTINUE;
+    }
+
+    const char *needle = args->argv[1];
+    size_t needle_length = strlen(needle);
+    size_t position = 0;
+
+    while (position < state->input_length) {
+        size_t end = position;
+
+        while (end < state->input_length && state->input[end] != '\n')
+            end++;
+
+        bool match = false;
+
+        if (needle_length == 0) {
+            match = true;
+        } else {
+            for (size_t i = position; i + needle_length <= end; i++) {
+                size_t j = 0;
+
+                while (j < needle_length &&
+                       state->input[i + j] == needle[j])
+                    j++;
+
+                if (j == needle_length) {
+                    match = true;
+                    break;
+                }
+            }
+        }
+
+        if (match) {
+            for (size_t i = position; i < end; i++)
+                console_putc(state->input[i]);
+
+            console_putc('\n');
+        }
+
+        position = end + 1;
+    }
+
+    return SHELL_CONTINUE;
+}
+
+/* Two-command pipeline support.  A pipeline between user programs uses a real
+ * kernel pipe and descriptor inheritance.  When a shell builtin is on one
+ * side, its output (or the pipe contents) is captured in this buffer; FIND is
+ * the builtin that consumes it. */
+#define PIPELINE_CAPTURE_MAX 8192u
+
+struct pipeline_capture {
+    char *data;
+    size_t capacity;
+    size_t used;
+    bool overflow;
+};
+
+static char pipeline_buffer[PIPELINE_CAPTURE_MAX];
+
+static void capture_char(char c, void *context)
+{
+    struct pipeline_capture *capture = context;
+
+    if (capture->used < capture->capacity)
+        capture->data[capture->used++] = c;
+    else
+        capture->overflow = true;
+}
+
+static int dispatch_command(struct shell_state *state,
+                            const struct shell_args *args)
+{
+    if (args->count == 0)
+        return SHELL_CONTINUE;
+
+    if (ascii_strieq(args->argv[0], "ECHO.")) {
+        console_putc('\n');
+        return SHELL_CONTINUE;
+    }
+
+    for (size_t i = 0; i < shell_command_count; i++) {
+        if (ascii_strieq(args->argv[0], shell_commands[i].name))
+            return shell_commands[i].handler(state, args);
+    }
+
+    kprintf("'%s' is not recognized as an internal or external command.\n",
+            args->argv[0]);
+
+    return SHELL_CONTINUE;
+}
+
+static bool command_is_program(const char *name)
+{
+    return user_find(name) != NULL || elf_find(name) != NULL;
+}
+
+static void wait_for_child(uint32_t pid)
+{
+    for (;;) {
+        struct process *child = proc_lookup(thread_table(), pid);
+
+        if (child == NULL)
+            return;
+
+        if (child->state == PROC_TERMINATED) {
+            int status = 0;
+
+            (void)thread_reap_child(child, &status);
+            return;
+        }
+
+        thread_sleep(1);
+    }
+}
+
+/* The shell runs with interrupts enabled, so a timer switch could interleave
+ * another process with a shell-side ring update.  A syscall is an interrupt
+ * gate and is already atomic; the shell helpers close the same window. */
+static int pipeline_pipe_create(void)
+{
+    sched_preempt_disable();
+    int object = ipc_pipe_create();
+    sched_preempt_enable();
+    return object;
+}
+
+static void pipeline_pipe_retain(int object, bool write_end)
+{
+    sched_preempt_disable();
+    ipc_pipe_retain(object, write_end);
+    sched_preempt_enable();
+}
+
+static uint32_t pipeline_pipe_available(int object)
+{
+    sched_preempt_disable();
+    uint32_t available = ipc_pipe_available(object);
+    sched_preempt_enable();
+    return available;
+}
+
+static uint32_t pipeline_pipe_read(int object, void *dst, uint32_t max)
+{
+    sched_preempt_disable();
+    uint32_t copied = ipc_pipe_read(object, dst, max);
+    sched_preempt_enable();
+    return copied;
+}
+
+static uint32_t pipeline_pipe_write(int object, const void *src,
+                                    uint32_t length)
+{
+    sched_preempt_disable();
+    uint32_t copied = ipc_pipe_write(object, src, length);
+    sched_preempt_enable();
+    return copied;
+}
+
+static void release_pipe_ref(int object, bool write_end)
+{
+    struct wait_queue *readers = ipc_pipe_read_queue(object);
+    struct wait_queue *writers = ipc_pipe_write_queue(object);
+
+    sched_preempt_disable();
+    uint32_t flags = ipc_pipe_release(object, write_end);
+    sched_preempt_enable();
+
+    if ((flags & IPC_WAKE_READERS) != 0 && readers != NULL)
+        (void)thread_wake_queue_all(readers);
+
+    if ((flags & IPC_WAKE_WRITERS) != 0 && writers != NULL)
+        (void)thread_wake_queue_all(writers);
+}
+
+static void seed_pipe(struct fd_seed *seed, int fd, int object, bool write_end)
+{
+    memset(seed, 0, sizeof(*seed));
+    seed->fd = fd;
+    seed->entry.used = true;
+    seed->entry.kind = FD_KIND_PIPE;
+    seed->entry.access = write_end ? FD_ACCESS_WRITE : FD_ACCESS_READ;
+    seed->entry.node = VFS_INVALID;
+    seed->entry.object = object;
+    seed->entry.cursor = VFS_INVALID;
+}
+
+static int spawn_pipeline_program(const struct shell_args *command,
+                                  const struct fd_seed *seeds, int seed_count,
+                                  int stdin_fd, int stdout_fd)
+{
+    int detail = 0;
+
+    return user_exec_spawn_seeded(command->argv[0], command->count,
+                                  (const char *const *)command->argv, seeds,
+                                  seed_count, stdin_fd, stdout_fd, &detail);
+}
+
+static int run_captured_builtin(struct shell_state *state,
+                                const struct shell_args *command,
+                                struct pipeline_capture *capture)
+{
+    console_set_output_hook(capture_char, capture);
+    int rc = dispatch_command(state, command);
+    console_set_output_hook(NULL, NULL);
+    return rc;
+}
+
+static int run_builtin_with_input(struct shell_state *state,
+                                  const struct shell_args *command,
+                                  const struct pipeline_capture *capture)
+{
+    const char *old_input = state->input;
+    size_t old_length = state->input_length;
+    size_t old_position = state->input_pos;
+
+    state->input = capture->data;
+    state->input_length = capture->used;
+    state->input_pos = 0;
+
+    int rc = dispatch_command(state, command);
+
+    state->input = old_input;
+    state->input_length = old_length;
+    state->input_pos = old_position;
+    return rc;
+}
+
+static int pipeline_programs(struct shell_state *state,
+                             const struct shell_args *left,
+                             const struct shell_args *right)
+{
+    (void)state;
+
+    int object = pipeline_pipe_create();
+
+    if (object < 0) {
+        kprintf("Not enough IPC objects.\n");
+        return SHELL_CONTINUE;
+    }
+
+    pipeline_pipe_retain(object, false);
+    pipeline_pipe_retain(object, true);
+
+    struct fd_seed write_seed;
+    struct fd_seed read_seed;
+    seed_pipe(&write_seed, 1, object, true);
+    seed_pipe(&read_seed, 0, object, false);
+
+    int left_pid = spawn_pipeline_program(left, &write_seed, 1, -1, 1);
+    int right_pid = spawn_pipeline_program(right, &read_seed, 1, 0, -1);
+
+    release_pipe_ref(object, false);
+    release_pipe_ref(object, true);
+
+    if (left_pid < 0)
+        kprintf("'%s' could not be started.\n", left->argv[0]);
+
+    if (right_pid < 0)
+        kprintf("'%s' could not be started.\n", right->argv[0]);
+
+    if (left_pid > 0)
+        wait_for_child((uint32_t)left_pid);
+
+    if (right_pid > 0)
+        wait_for_child((uint32_t)right_pid);
+
+    return SHELL_CONTINUE;
+}
+
+static int pipeline_builtins(struct shell_state *state,
+                             const struct shell_args *left,
+                             const struct shell_args *right)
+{
+    struct pipeline_capture capture = {
+        pipeline_buffer, sizeof(pipeline_buffer), 0, false
+    };
+
+    (void)run_captured_builtin(state, left, &capture);
+
+    if (capture.overflow)
+        kprintf("Pipeline output truncated.\n");
+
+    return run_builtin_with_input(state, right, &capture);
+}
+
+static int pipeline_builtin_to_program(struct shell_state *state,
+                                       const struct shell_args *left,
+                                       const struct shell_args *right)
+{
+    struct pipeline_capture capture = {
+        pipeline_buffer, sizeof(pipeline_buffer), 0, false
+    };
+
+    (void)run_captured_builtin(state, left, &capture);
+
+    if (capture.overflow)
+        kprintf("Pipeline output truncated.\n");
+
+    int object = pipeline_pipe_create();
+
+    if (object < 0) {
+        kprintf("Not enough IPC objects.\n");
+        return SHELL_CONTINUE;
+    }
+
+    pipeline_pipe_retain(object, true);
+
+    struct fd_seed read_seed;
+    seed_pipe(&read_seed, 0, object, false);
+
+    int pid = spawn_pipeline_program(right, &read_seed, 1, 0, -1);
+
+    if (pid < 0) {
+        kprintf("'%s' could not be started.\n", right->argv[0]);
+        release_pipe_ref(object, true);
+        return SHELL_CONTINUE;
+    }
+
+    size_t offset = 0;
+
+    while (offset < capture.used && ipc_pipe_read_refs(object) > 0) {
+        uint32_t wrote = pipeline_pipe_write(object, capture.data + offset,
+                                             (uint32_t)(capture.used - offset));
+
+        if (wrote > 0) {
+            offset += wrote;
+            (void)thread_wake_queue_one(ipc_pipe_read_queue(object));
+        } else {
+            thread_sleep(1);
+        }
+    }
+
+    release_pipe_ref(object, true);
+    wait_for_child((uint32_t)pid);
+    return SHELL_CONTINUE;
+}
+
+static int pipeline_program_to_builtin(struct shell_state *state,
+                                       const struct shell_args *left,
+                                       const struct shell_args *right)
+{
+    struct pipeline_capture capture = {
+        pipeline_buffer, sizeof(pipeline_buffer), 0, false
+    };
+
+    int object = pipeline_pipe_create();
+
+    if (object < 0) {
+        kprintf("Not enough IPC objects.\n");
+        return SHELL_CONTINUE;
+    }
+
+    pipeline_pipe_retain(object, false);
+
+    struct fd_seed write_seed;
+    seed_pipe(&write_seed, 1, object, true);
+
+    int pid = spawn_pipeline_program(left, &write_seed, 1, -1, 1);
+
+    if (pid < 0) {
+        kprintf("'%s' could not be started.\n", left->argv[0]);
+        release_pipe_ref(object, false);
+        return SHELL_CONTINUE;
+    }
+
+    for (;;) {
+        uint32_t available = pipeline_pipe_available(object);
+        bool drained = false;
+
+        if (available > 0) {
+            uint32_t room = (uint32_t)(capture.capacity - capture.used);
+
+            if (room == 0) {
+                capture.overflow = true;
+                char discard[64];
+                (void)pipeline_pipe_read(object, discard, sizeof(discard));
+                drained = true;
+            } else {
+                if (available > room)
+                    available = room;
+
+                capture.used += pipeline_pipe_read(
+                    object, capture.data + capture.used, available);
+                drained = true;
+            }
+
+            (void)thread_wake_queue_one(ipc_pipe_write_queue(object));
+        }
+
+        if (drained)
+            continue;
+
+        struct process *child = proc_lookup(thread_table(), (uint32_t)pid);
+
+        if (child == NULL || child->state == PROC_TERMINATED)
+            break;
+
+        thread_sleep(1);
+    }
+
+    release_pipe_ref(object, false);
+    wait_for_child((uint32_t)pid);
+
+    if (capture.overflow)
+        kprintf("Pipeline output truncated.\n");
+
+    return run_builtin_with_input(state, right, &capture);
+}
+
+static int execute_pipeline(struct shell_state *state,
+                            const struct shell_args *args)
+{
+    int split = -1;
+
+    for (int i = 0; i < args->count; i++) {
+        if (strcmp(args->argv[i], "|") != 0)
+            continue;
+
+        if (split >= 0) {
+            kprintf("Only two-command pipelines are supported.\n");
+            return SHELL_CONTINUE;
+        }
+
+        split = i;
+    }
+
+    if (split <= 0 || split + 1 >= args->count) {
+        kprintf("The syntax of the command is incorrect.\n");
+        return SHELL_CONTINUE;
+    }
+
+    struct shell_args left = { 0, { 0 } };
+    struct shell_args right = { 0, { 0 } };
+
+    left.count = split;
+    right.count = args->count - split - 1;
+
+    for (int i = 0; i < left.count; i++)
+        left.argv[i] = args->argv[i];
+
+    for (int i = 0; i < right.count; i++)
+        right.argv[i] = args->argv[split + 1 + i];
+
+    bool left_program = command_is_program(left.argv[0]);
+    bool right_program = command_is_program(right.argv[0]);
+
+    if (left_program && right_program)
+        return pipeline_programs(state, &left, &right);
+
+    if (!left_program && !right_program)
+        return pipeline_builtins(state, &left, &right);
+
+    if (!left_program && right_program)
+        return pipeline_builtin_to_program(state, &left, &right);
+
+    return pipeline_program_to_builtin(state, &left, &right);
+}
+
 const struct shell_command shell_commands[] = {
     { "BOOTINFO", "",             "Shows how PavanOS was booted and what the screen is.", cmd_bootinfo },
     { "CD",     "[drive:][path]", "Displays the name of or changes the current directory.", cmd_cd },
@@ -983,8 +1500,10 @@ const struct shell_command shell_commands[] = {
     { "ECHO",   "[message] [> file]", "Displays messages or writes them to a file.", cmd_echo },
     { "EXEC",   "<path> [args...]", "Loads a PEXE or ELF64 executable from a file.", cmd_exec },
     { "EXIT",   "",               "Quits the command interpreter.", cmd_exit },
+    { "FIND",   "\"text\"",         "Prints lines from a pipeline containing text.", cmd_find },
     { "FORMAT", "C:",             "Formats drive C: and destroys all data on it.", cmd_format },
     { "HELP",   "[command]",      "Provides help information for PavanOS commands.", cmd_help },
+    { "IPC",    "",               "Displays pipe and message queue statistics.", cmd_ipc },
     { "KILL",   "<pid>",          "Terminates a task by process id.", cmd_kill },
     { "MD",     "[drive:]path",   "Creates a directory.", cmd_md },
     { "MEM",    "",               "Displays physical and virtual memory statistics.", cmd_mem },
@@ -1013,19 +1532,10 @@ int shell_execute(struct shell_state *state, const struct shell_args *args)
     if (args->count == 0)
         return SHELL_CONTINUE;
 
-    /* CMD quirk: "ECHO." prints a blank line. */
-    if (ascii_strieq(args->argv[0], "ECHO.")) {
-        console_putc('\n');
-        return SHELL_CONTINUE;
+    for (int i = 0; i < args->count; i++) {
+        if (strcmp(args->argv[i], "|") == 0)
+            return execute_pipeline(state, args);
     }
 
-    for (size_t i = 0; i < shell_command_count; i++) {
-        if (ascii_strieq(args->argv[0], shell_commands[i].name))
-            return shell_commands[i].handler(state, args);
-    }
-
-    kprintf("'%s' is not recognized as an internal or external command.\n",
-            args->argv[0]);
-
-    return SHELL_CONTINUE;
+    return dispatch_command(state, args);
 }

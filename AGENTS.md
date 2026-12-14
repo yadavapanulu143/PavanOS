@@ -23,6 +23,7 @@ make verify-process # parent/child: SPAWN, WAIT, orphans, zombies, leaks
 make verify-libc    # user library: strings, formatting, files, spawn, reboot
 make verify-heap    # user heap: malloc/calloc/realloc, fragmentation, KILL
 make verify-blocking # blocking SYS_READ, wait queues, timeouts, Ctrl+C
+make verify-ipc      # pipes, message queues, descriptor inheritance, pipelines
 make verify-faults  # fault injection (#BP, #PF) must panic and halt
 make run-disk       # interactive boot with a disk image
 make run-usb        # interactive boot with a USB stick (qemu-xhci)
@@ -67,7 +68,8 @@ kernel/mm/       pmm (physical policy), vmm (paging), kheap, dma, uspace
                  (per-process address spaces)
 kernel/lib/      pure helpers: kstring, ascii, path, shell_parse, char_queue,
                  memmap, physmap, vrange, heap, proc, sched, wait_queue,
-                 pci (config space), usb (descriptors), usb_msc (CBW/CSW/SCSI),
+                 ipc (pipes and message queues), pci (config space),
+                 usb (descriptors), usb_msc (CBW/CSW/SCSI),
                  uptr (user pointer arithmetic), user_image (PEXE header),
                  elf (ELF64 validation and load plan), fdtable (per-process
                  descriptors) (host-testable)
@@ -75,17 +77,18 @@ kernel/shell/    shell.c (line editor), shell_cmds.c, shell_mem.c (MEM/MEMTEST),
                  shell_sched.c (TASKLIST/KILL/START/SCHED + built-in tasks),
                  shell_pci.c (PCI), shell_usb.c (USB/USBINFO/MOUNT),
                  shell_user.c (RUN/EXEC/USERINFO)
-user/            user.ld, elf.ld, elf_start.S, runtime.c/h (syscall wrappers
-                 and the milestone 9-12 helpers) and the ring 3 programs
+user/            user.ld, elf.ld, elf_start.S, runtime.c/h (syscall wrappers)
+                 and the ring 3 programs
                  (PEXE images and ELF64 programs are built by
                  scripts/mkuser.py and linked in as user_images.c and
                  elf_images.c)
 user/include/    public library headers: usys.h, ustring.h, umemory.h,
-                 ustdio.h, ustdlib.h, uheap.h, ufile.h, uprocess.h,
+                 ustdio.h, ustdlib.h, uheap.h, uipc.h, ufile.h, uprocess.h,
                  ustart.h, uapp.h
 user/lib/        string, memory, format (printf core), stdio (console),
                  stdlib (conversions, uerrstr, abort), heap (malloc/free
-                 wrappers), uheap (boundary-tag allocator), file (streams,
+                 wrappers), uheap (boundary-tag allocator), ipc (pipes,
+                 queues and descriptor inheritance), file (streams,
                  directories), process (spawn/wait wrappers) and start
                  (shared entry/exit shim)
 tests/host/      one test binary per kernel/lib, kernel/fs or user/lib module
@@ -193,6 +196,44 @@ scripts/         qemu_harness.py, mkuser.py (PEXE/ELF tables and malformed
   over one static `struct uheap`; do not add a second global allocator or a
   hosted libc dependency. The heap never shrinks, so a process keeps its peak
   mapping until exit.
+- IPC objects live in fixed tables (`IPC_MAX_PIPES` 16, `IPC_MAX_QUEUES` 8)
+  and never map kernel memory into a process. A pipe has separate read and
+  write reference counts; `ipc_pipe_create()` returns an object with zero
+  references, and every descriptor install (`SYS_PIPE`, `fd_seed`, `dup`)
+  retains exactly the endpoint it names. Closing the last writer wakes every
+  reader (EOF), closing the last reader wakes every writer (`EPIPE`), and the
+  object is freed only when both counts reach zero.
+- `SYS_PIPE_WRITE` is restartable and keeps `process->wait_progress` across the
+  rewind, so a partial write is never duplicated. `SYS_PIPE_READ` and the
+  message-queue calls re-check the object after every wake; never spin on a
+  pipe or queue.
+- `SYS_SPAWN_FDS` copies a `struct user_spawn_fds` from user memory, validates
+  every descriptor and both redirections, and only then installs seeds in the
+  child. A redirected `stdin_fd` must be an inherited readable pipe and
+  `stdout_fd` an inherited writable pipe, or the spawn fails with `EINVAL`.
+  `apply_seeds()` retains each inherited object; `discard_process()` releases
+  them when a later setup step fails.
+- `process->stdin_fd`/`stdout_fd` are the only redirection state. `SYS_READ`
+  and `SYS_WRITE` consult them before the console; `-1` keeps the console.
+  Do not special-case descriptor 0 or 1 anywhere else.
+- `user_fs_release()` releases every IPC reference on exit, fault, KILL and
+  reaping. A blocked process is removed from its wait queue by the kill path
+  before its PCB is freed. Do not free a pipe or queue while a process is
+  still queued on it. The release path runs under the preemption lock; the
+  shell-side ring helpers do the same because the shell is a kernel thread
+  with interrupts enabled. A syscall is an interrupt gate and needs no extra
+  lock. Wake both endpoints before dropping the last reference, so a wait
+  queue is never cleared while a process is still linked into it.
+- `kernel/lib/shell_parse.c` emits `|` as its own token. The shell supports
+  exactly two commands: program/program uses a real pipe, builtin/builtin
+  captures into the 8 KiB pipeline buffer and `FIND` consumes it, and the two
+  mixed forms bridge the capture buffer through a real pipe. `RUN`/`SPAWN`
+  are asynchronous and are not pipeline stages.
+- A new IPC demo goes in `USER_PROGS` (PEXE) or `ELF_PROGS` (ELF64, needed when
+  the program reads `argv`) and gets a check in `scripts/verify-ipc.py`. A
+  new `kernel/lib` module needs a `tests/host/test_*.c` in `HOST_TESTS`;
+  `test_ipc` covers the ring arithmetic, reference counts and queue bounds.
+
 - ELF loading accepts static `ET_EXEC` x86-64 little-endian images only.
   Reject `PT_INTERP`, `PT_DYNAMIC` and `PT_TLS`, W+X segments, unreadable
   segments, page-misaligned/congruence errors, overlapping `PT_LOAD` ranges

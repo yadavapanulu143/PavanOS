@@ -10,6 +10,7 @@
 #include <user_fs.h>
 
 #include <fdtable.h>
+#include <ipc.h>
 #include <kstring.h>
 #include <path.h>
 #include <sched.h>
@@ -209,9 +210,97 @@ static int user_fd(uint64_t ufd)
     return ufd < FD_MAX ? (int)ufd : -1;
 }
 
+static void ipc_release_entry(const struct fd_entry *entry)
+{
+    if (entry == NULL)
+        return;
+
+    sched_preempt_disable();
+
+    if (entry->kind == FD_KIND_PIPE) {
+        struct wait_queue *readers = ipc_pipe_read_queue(entry->object);
+        struct wait_queue *writers = ipc_pipe_write_queue(entry->object);
+
+        /* Wake before the last reference can free the object.  A blocked
+         * process must be off the wait queue before the queue memory is
+         * cleared, including when FORMAT/MOUNT closes a live process's
+         * descriptors. */
+        if (readers != NULL)
+            (void)thread_wake_queue_all(readers);
+
+        if (writers != NULL)
+            (void)thread_wake_queue_all(writers);
+
+        if ((entry->access & FD_ACCESS_READ) != 0)
+            (void)ipc_pipe_release(entry->object, false);
+
+        if ((entry->access & FD_ACCESS_WRITE) != 0)
+            (void)ipc_pipe_release(entry->object, true);
+    } else if (entry->kind == FD_KIND_MQ) {
+        struct wait_queue *senders = ipc_queue_send_queue(entry->object);
+        struct wait_queue *receivers = ipc_queue_receive_queue(entry->object);
+
+        if (senders != NULL)
+            (void)thread_wake_queue_all(senders);
+
+        if (receivers != NULL)
+            (void)thread_wake_queue_all(receivers);
+
+        ipc_queue_release(entry->object);
+    }
+
+    sched_preempt_enable();
+}
+
+int user_fs_close_fd(struct process *process, int fd)
+{
+    struct fd_entry *entry = fd_get(&process->fds, fd);
+
+    if (entry == NULL)
+        return FD_EBADF;
+
+    ipc_release_entry(entry);
+    return fd_close(&process->fds, fd);
+}
+
+int user_fs_dup(struct process *process, int oldfd, int newfd)
+{
+    struct fd_entry *entry = fd_get(&process->fds, oldfd);
+
+    if (entry == NULL)
+        return FD_EBADF;
+
+    if (newfd < 0) {
+        for (newfd = 0; newfd < FD_MAX; newfd++) {
+            if (!process->fds.entries[newfd].used)
+                break;
+        }
+
+        if (newfd >= FD_MAX)
+            return FD_ENOSPC;
+    } else if (newfd >= FD_MAX) {
+        return FD_EINVAL;
+    }
+
+    if (newfd == oldfd)
+        return newfd;
+
+    if (process->fds.entries[newfd].used &&
+        user_fs_close_fd(process, newfd) != FD_OK)
+        return FD_EINVAL;
+
+    struct fd_entry copy = *entry;
+
+    if (fd_install_copy(&process->fds, newfd, &copy) != FD_OK)
+        return FD_EINVAL;
+
+    ipc_fd_retain(&copy);
+    return newfd;
+}
+
 static int64_t fs_close(struct process *process, uint64_t ufd)
 {
-    if (fd_close(&process->fds, user_fd(ufd)) != FD_OK)
+    if (user_fs_close_fd(process, user_fd(ufd)) != FD_OK)
         return -SYS_EBADF;
 
     return 0;
@@ -458,10 +547,22 @@ static int64_t fs_closedir(struct process *process, uint64_t ufd)
     return fd_close(&process->fds, user_fd(ufd)) == FD_OK ? 0 : -SYS_EBADF;
 }
 
+static void release_all_fds(struct process *process)
+{
+    for (int fd = 0; fd < FD_MAX; fd++) {
+        struct fd_entry *entry = fd_get(&process->fds, fd);
+
+        if (entry != NULL)
+            ipc_release_entry(entry);
+    }
+
+    fd_close_all(&process->fds);
+}
+
 void user_fs_release(struct process *process)
 {
     if (process != NULL)
-        fd_close_all(&process->fds);
+        release_all_fds(process);
 }
 
 void user_fs_invalidate_node(vfs_node_t node)
@@ -481,7 +582,9 @@ void user_fs_invalidate_node(vfs_node_t node)
         for (int fd = 0; fd < FD_MAX; fd++) {
             struct fd_entry *entry = &process->fds.entries[fd];
 
-            if (entry->used && entry->node == node)
+            if (entry->used &&
+                (entry->kind == FD_KIND_FILE || entry->kind == FD_KIND_DIR) &&
+                entry->node == node)
                 entry->used = false;
         }
     }
@@ -499,7 +602,7 @@ void user_fs_release_all(void)
 
         if (process->state != PROC_FREE &&
             (process->flags & PROC_FLAG_USER) != 0)
-            fd_table_init(&process->fds);
+            release_all_fds(process);
     }
 }
 

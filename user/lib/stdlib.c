@@ -250,6 +250,8 @@ const char *uerrstr(long error)
     case SYS_EBADF:        return "bad file descriptor";
     case SYS_ECHILD:       return "no such child process";
     case SYS_EAGAIN:       return "resource temporarily unavailable";
+    case SYS_EPIPE:        return "broken pipe";
+    case SYS_EMSGSIZE:     return "message too long";
     case SYS_ENOMEM:       return "out of memory";
     case SYS_EFAULT:       return "bad user pointer";
     case SYS_EEXIST:       return "already exists";

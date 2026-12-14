@@ -69,6 +69,15 @@ static void test_redirection(void)
     expect_args("multiple redirects", "echo a > b > c", 6, "echo", "a", ">", "b", ">", "c");
 }
 
+static void test_pipeline(void)
+{
+    expect_args("pipe token", "DIR | FIND TEST", 4, "DIR", "|", "FIND", "TEST");
+    expect_args("pipe without spaces", "DIR|FIND", 3, "DIR", "|", "FIND");
+    expect_args("quoted pipe is literal", "echo \"a|b\"", 2, "echo", "a|b");
+    expect_args("pipe with redirect", "echo hi | find hi > OUT", 7,
+                "echo", "hi", "|", "find", "hi", ">", "OUT");
+}
+
 static void test_limits(void)
 {
     char buffer[256];
@@ -96,6 +105,7 @@ int main(void)
     test_basic();
     test_quotes();
     test_redirection();
+    test_pipeline();
     test_limits();
 
     printf("%d checks, %d failures\n", checks, failures);

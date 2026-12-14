@@ -88,7 +88,10 @@ struct process {
     struct process *wait_next;     /* wait queue links                         */
     struct process *wait_prev;
     uint64_t wait_deadline;   /* timed read: absolute tick deadline, 0 = none  */
+    uint64_t wait_progress;   /* bytes already moved by a restarted pipe write */
     bool wait_timed_out;      /* the last timed read expired                   */
+    int32_t stdin_fd;         /* descriptor for SYS_READ, -1 = console         */
+    int32_t stdout_fd;        /* descriptor for SYS_WRITE, -1 = console        */
     bool resources_freed;     /* address space, fds and stack already returned */
     void *space;              /* struct uspace *                               */
 

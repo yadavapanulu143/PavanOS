@@ -4,7 +4,7 @@
 Milestone 13 is the user-space standard library and the application
 development environment.  Checks, in order:
 
-  * boot reports the embedded program counts (42 PEXE + 36 ELF64)
+  * boot reports the embedded program counts (53 PEXE + 37 ELF64)
   * RUN lists the ten library demos next to the earlier programs
   * STRINGTEST, MEMTEST and FORMATTEST report zero failures and exit 0
   * ECHO prints argv, including a quoted argument
@@ -96,9 +96,9 @@ def main() -> int:
         boot = wait_for(session, "C:\\>", timeout=90)
         user_line = next((l for l in boot.splitlines()
                           if l.startswith("User mode:")), "")
-        check("boot reports 42 PEXE and 36 ELF64 programs",
-              "42 PEXE" in user_line and "36 ELF64" in user_line
-              and "78 user programs" in user_line, user_line or "missing")
+        check("boot reports 53 PEXE and 37 ELF64 programs",
+              "53 PEXE" in user_line and "37 ELF64" in user_line
+              and "90 user programs" in user_line, user_line or "missing")
 
         baseline = free_pages(session)
 

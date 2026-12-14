@@ -65,9 +65,31 @@ struct user_dirent {
 #define SYS_GETPPID   22  /* -> parent pid, 0 when orphaned               */
 #define SYS_HEAP_GROW 23  /* rdi=pages -> new heap size in pages          */
 #define SYS_READ_TIMEOUT 24 /* rdi=buffer rsi=length rdx=ms -> bytes/EAGAIN */
+#define SYS_PIPE        25 /* rdi=int[2] -> 0, read and write descriptors    */
+#define SYS_PIPE_READ   26 /* rdi=fd rsi=buffer rdx=length -> bytes/EOF      */
+#define SYS_PIPE_WRITE  27 /* rdi=fd rsi=buffer rdx=length -> bytes/EPIPE    */
+#define SYS_DUP         28 /* rdi=fd -> lowest free descriptor               */
+#define SYS_DUP2        29 /* rdi=fd rsi=newfd -> newfd                      */
+#define SYS_MQ_CREATE   30 /* -> message queue descriptor                    */
+#define SYS_MQ_SEND     31 /* rdi=fd rsi=buffer rdx=length -> 0              */
+#define SYS_MQ_RECV     32 /* rdi=fd rsi=buffer rdx=capacity -> length       */
+#define SYS_SPAWN_FDS   33 /* rdi=program rsi=argv rdx=argc r10=spawn_fds*   */
 
 #define SYS_FS_LAST   SYS_RMDIR      /* last file system call             */
-#define SYS_MAX_NUMBER SYS_READ_TIMEOUT /* highest defined call           */
+#define SYS_MAX_NUMBER SYS_SPAWN_FDS /* highest defined call              */
+
+/* Descriptor inheritance for SYS_SPAWN_FDS.  The parent names at most
+ * USER_SPAWN_FD_MAX open descriptors; the child receives copies at the same
+ * numbers, and stdin_fd/stdout_fd select which descriptors SYS_READ/SYS_WRITE
+ * use (a value of -1 keeps the console). */
+#define USER_SPAWN_FD_MAX 8u
+
+struct user_spawn_fds {
+    uint32_t count;
+    int32_t fds[USER_SPAWN_FD_MAX];
+    int32_t stdin_fd;
+    int32_t stdout_fd;
+};
 
 /*
  * Per-process user heap.
@@ -111,6 +133,8 @@ struct user_dirent {
 #define SYS_ENAMETOOLONG 36
 #define SYS_ENOSYS      38
 #define SYS_ENOTEMPTY   39
+#define SYS_EPIPE       32
+#define SYS_EMSGSIZE    90
 #define SYS_ENOTSUP     95
 
 #endif

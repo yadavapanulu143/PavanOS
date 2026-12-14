@@ -53,10 +53,22 @@ struct user_image;
 int thread_spawn_user(const char *name, const struct user_image *image,
                       int *image_status);
 
+/* Spawn a user image with inherited descriptors.  `seeds` are installed in
+ * the child before it becomes runnable; stdin_fd/stdout_fd select the
+ * descriptors used by SYS_READ/SYS_WRITE (-1 keeps the console). */
+int thread_spawn_user_seeded(const char *name, const struct user_image *image,
+                             const struct fd_seed *seeds, int seed_count,
+                             int stdin_fd, int stdout_fd, int *image_status);
+
 /* Create a user process from an ELF64 image; returns its pid or a negative
  * USER_* code (USER_EBADIMAGE with *elf_status set when rejected). */
 int thread_spawn_elf(const char *name, const void *image, uint64_t size,
                      int argc, const char *const *argv, int *elf_status);
+
+int thread_spawn_elf_seeded(const char *name, const void *image, uint64_t size,
+                            int argc, const char *const *argv,
+                            const struct fd_seed *seeds, int seed_count,
+                            int stdin_fd, int stdout_fd, int *elf_status);
 
 /* Terminate the calling process with `status`, queue it for the reaper and
  * switch to the next ready task. Returns the next task's stack pointer, or 0

@@ -8,15 +8,28 @@
 #include <vga.h>
 
 static bool screen_is_framebuffer;
+static console_output_fn output_hook;
+static void *output_context;
 
 static void console_emit(char c)
 {
+    if (output_hook != NULL) {
+        output_hook(c, output_context);
+        return;
+    }
+
     if (screen_is_framebuffer)
         fbcon_putc(c);
     else
         vga_putc(c);
 
     serial_putc(c);
+}
+
+void console_set_output_hook(console_output_fn hook, void *context)
+{
+    output_hook = hook;
+    output_context = context;
 }
 
 void console_init(void)

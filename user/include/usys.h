@@ -23,7 +23,19 @@ long sys_getppid(void);
 void sys_exit(int status) __attribute__((noreturn));
 
 long sys_spawn(const char *program, const char *const *argv, long argc);
+long sys_spawn_fds(const char *program, const char *const *argv, long argc,
+                   const struct user_spawn_fds *fds);
 long sys_waitpid(long pid, int *status, long flags);
+
+long sys_pipe(int fds[2]);
+long sys_pipe_read(long fd, void *buffer, unsigned long length);
+long sys_pipe_write(long fd, const void *buffer, unsigned long length);
+long sys_dup(long fd);
+long sys_dup2(long fd, long newfd);
+
+long sys_mq_create(void);
+long sys_mq_send(long fd, const void *message, unsigned long length);
+long sys_mq_recv(long fd, void *message, unsigned long capacity);
 
 /* Grow the caller's heap by `pages` 4 KiB pages. Returns the new total, or a
  * negative SYS_* code (the kernel picks the address). */

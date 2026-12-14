@@ -32,6 +32,11 @@ const char *console_screen_name(void);
 /* Screen geometry in characters, for diagnostics. */
 void console_screen_size(unsigned *cols, unsigned *rows);
 
+/* Redirect console characters while a shell pipeline captures a builtin's
+ * output.  Passing NULL restores the screen and COM1. */
+typedef void (*console_output_fn)(char c, void *context);
+void console_set_output_hook(console_output_fn hook, void *context);
+
 /* Minimal formatter: %s %c %d %u %x %p %%. */
 void kprintf(const char *fmt, ...);
 

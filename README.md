@@ -4,7 +4,7 @@ An independent x86-64 operating system with its own kernel, its own persistent
 file system and a Windows CMD-style command shell. No GUI: the system is
 text-only, using VGA text mode and a serial console for output.
 
-**Current milestone (15): blocking system calls and event-driven waiting.**
+**Current milestone (16): inter-process communication.**
 GRUB loads the kernel through Multiboot 1 on BIOS and Multiboot 2
 on UEFI, the boot stub switches to 64-bit long mode with a 4 GiB identity map
 and a direct map, the kernel installs its own IDT, remaps the PIC, services the
@@ -47,6 +47,17 @@ waits, the shell uses the same primitive for its line editor, and the console
 owner is killed by the foreground interrupt (Ctrl+C) without leaving a waiter
 behind. `make verify-blocking` checks blocking, wake-up latency, idle CPU,
 timeouts, multiple waiters, KILL and orphan cleanup.
+Milestone 16 adds inter-process communication. `SYS_PIPE` creates a bounded
+4 KiB byte stream with separate read and write descriptors, `SYS_MQ_CREATE`
+creates a fixed-size message queue, and `SYS_DUP`/`SYS_DUP2` share either kind
+of handle. `SYS_SPAWN_FDS` lets a parent pass descriptors to a child at the
+same numbers and redirect the child's `SYS_READ`/`SYS_WRITE` to a pipe. A full
+pipe blocks its writer, an empty pipe blocks its reader, the last close wakes
+the opposite side (EOF or `EPIPE`), and every descriptor is released by the
+normal exit, fault, KILL and reaper paths. The shell parses `|` and runs
+two-command pipelines, including `DIR | FIND text`. `make verify-ipc` checks
+pipes, queues, all four pipeline shapes, blocking, KILL cleanup and repeated
+launches.
 The ATA disk and PavanFS from milestone 4, the xHCI driver and USB mass storage
 from milestone 7, the hybrid USB image from milestone 8 and the shell still run
 on top of it.
@@ -62,7 +73,7 @@ Memory: 255 MiB usable, 65407 pages of 4 KiB, 65053 free
 Paging: 4 KiB pages, 4 windows, NX enabled
 Heap: 68 KiB mapped, 68 KiB free
 Tasks: round-robin, 100 Hz timer, 3 tick slice
-User mode: ring 3, int 0x80, 78 user programs (42 PEXE, 36 ELF64), per-process page tables
+User mode: ring 3, int 0x80, 90 user programs (53 PEXE, 37 ELF64), per-process page tables
 Disk: ATA PIO QEMU HARDDISK, 32768 sectors (16384 KiB)
 Filesystem: PavanFS, 16370 KiB free of 16371 KiB
 C:\>
@@ -634,8 +645,10 @@ kernel.
 | `USB [rescan]` | Lists the xHCI controller, the attached devices and the volumes |
 | `USBINFO <n>` | Shows one device: descriptors, endpoints, storage statistics, controller registers |
 | `MOUNT [n]` | Lists the volumes, or mounts volume `n` as drive `C:` |
-| `VER` | Prints `PavanOS [Version 0.15.0]` |
+| `VER` | Prints `PavanOS [Version 0.16.0]` |
 | `EXIT` | Leaves the interpreter and idles the kernel |
+| `IPC` | Shows active pipes/queues and cumulative IPC counters |
+| `FIND "text"` | Prints the lines of a pipeline that contain `text` |
 
 Error messages follow CMD: `The system cannot find the file specified.`,
 `The system cannot find the path specified.`, `The directory name is invalid.`,
@@ -661,6 +674,7 @@ make verify-process   # parent/child: SPAWN, WAIT, orphans, zombies, leaks
 make verify-libc      # user library: strings, formatting, files, spawn, reboot
 make verify-heap      # user heap: malloc/calloc/realloc, fragmentation, KILL, leaks
 make verify-blocking  # blocking SYS_READ, wait queues, timeouts, Ctrl+C, orphans
+make verify-ipc       # pipes, message queues, descriptor inheritance, pipelines
 make verify-usb       # xHCI + USB stick: enumeration, FORMAT, files, reboot, MOUNT
 make verify-faults    # fault-injection builds must report and halt, not reboot
 make usb-image        # build/pavanos-usb.img: hybrid MBR, GRUB BIOS + UEFI, FAT32
@@ -671,7 +685,7 @@ Writing the image to a stick and booting it: see **Live USB boot** below.
 
 | Target | Coverage |
 |---|---|
-| `test-host` | 18896 checks: keyboard translation, ring buffer, tokenizer (including `>`/`>>`), path resolution, memfs, block layer bounds/errors/partition slices/read-only devices, volume discovery and the Live USB read-only policy (ATA vs USB by bus provenance, MOUNT/FORMAT/direct-write refusal, byte-identical internal disk), PavanFS format/mount/file/dir/rename/move/disk-full/inode-exhaustion/corruption/persistence, memory map parsing (unsorted, padded, truncated, corrupt, >4 GiB, fallback), bitmap allocation (first fit, alignment, exhaustion, double free, largest run), virtual range allocation (coalescing, 2000-step randomised alloc/free), the heap (coalescing, growth, exhaustion, alignment, corruption detection, 4000-step randomised alloc/free), the process table (pid allocation and wraparound, every legal and illegal state transition, slot reuse, name rules, table exhaustion), the scheduler (FIFO queue, three-thread round robin with the fairness bound, slice accounting, sleepers waking on the right tick, blocking, wait-queue wake one/all, timeout versus event wake, killing queued and running tasks, zombie dedup, preemption lock), the intrusive wait queue (FIFO order, single membership, middle removal, destroy, stale entries), the PIT divisor arithmetic, PCI configuration addressing/BAR decoding, and USB descriptor parsing plus the mass storage CBW/CSW/SCSI command set, the user-space string/memory/formatter/conversion library (NULL handling, bounds, overlap, width/precision, truncation, tokenizer reentrancy), and the user heap allocator (splitting, coalescing, alignment, growth failure, invalid and double free, overflow, fragmentation) |
+| `test-host` | 23098 checks: keyboard translation, ring buffer, tokenizer (including `>`, `>>` and `|`), path resolution, memfs, block layer bounds/errors/partition slices/read-only devices, volume discovery and the Live USB read-only policy (ATA vs USB by bus provenance, MOUNT/FORMAT/direct-write refusal, byte-identical internal disk), PavanFS format/mount/file/dir/rename/move/disk-full/inode-exhaustion/corruption/persistence, memory map parsing (unsorted, padded, truncated, corrupt, >4 GiB, fallback), bitmap allocation (first fit, alignment, exhaustion, double free, largest run), virtual range allocation (coalescing, 2000-step randomised alloc/free), the heap (coalescing, growth, exhaustion, alignment, corruption detection, 4000-step randomised alloc/free), the process table (pid allocation and wraparound, every legal and illegal state transition, slot reuse, name rules, table exhaustion), the scheduler (FIFO queue, three-thread round robin with the fairness bound, slice accounting, sleepers waking on the right tick, blocking, wait-queue wake one/all, timeout versus event wake, killing queued and running tasks, zombie dedup, preemption lock), the intrusive wait queue (FIFO order, single membership, middle removal, destroy, stale entries), the PIT divisor arithmetic, PCI configuration addressing/BAR decoding, and USB descriptor parsing plus the mass storage CBW/CSW/SCSI command set, the user-space string/memory/formatter/conversion library (NULL handling, bounds, overlap, width/precision, truncation, tokenizer reentrancy), the user heap allocator (splitting, coalescing, alignment, growth failure, invalid and double free, overflow, fragmentation), and the IPC core (pipe ring wrap, reference counts, wake flags, queue bounds and stats) |
 | `verify` | Serial banner, VGA text buffer via `pmemsave`, screen dump, PS/2 controller |
 | `verify-keyboard` | QEMU `sendkey` scancodes replayed from the COM1 echo |
 | `verify-shell` | 31 checks against the in-memory backend: prompt, help, all commands, quoting, errors, `CLS` verified in the VGA buffer, `EXIT` |
@@ -681,9 +695,10 @@ Writing the image to a stick and booting it: see **Live USB boot** below.
 | `verify-user` | 37 checks: the boot line, `USERINFO` before and after a run, `RUN` listing and rejection, `SYS_WRITE`/`GETPID`/`YIELD`/`SLEEP`/`EXIT` from ring 3, page fault and `#GP` containment, `SYS_READ` from the keyboard, two live processes with distinct CR3 values, `TASKLIST` task types, `KILL`, and page counts that stay flat across repeated runs, faults and kills |
 | `verify-elf` | 22 checks: boot counts, `RUN` listing, ELF64 `argc`/`argv`, exit status, PavanFS I/O from ELF, a ring 3 fault, all nineteen malformed ELF fixtures, file-backed `EXEC` for ELF and PEXE, missing/directory errors, and flat page counts across repeated runs |
 | `verify-process` | 42 checks: boot counts, `SPAWN`/`WAIT`/`GETPPID`, the parent PID in `TASKLIST`, `WNOHANG`/blocking/wait-any, `ECHILD` and `EINVAL`, an ELF64 child with `argv`, three concurrent children, process-table exhaustion with every zombie reclaimed, an orphan that keeps running, file-backed `SPAWN` of PEXE and ELF, bad/missing programs, `KILL` of a blocked parent, and flat page counts |
-| `verify-libc` | 26 checks over two boots of one PavanFS image: boot counts (42 PEXE, 36 ELF64), the ten demo programs, `STRINGTEST`/`MEMTEST`/`FORMATTEST`, `ECHO` argv including a quoted argument, `CAT` content and errno text, `COUNT` line/word/byte counts, `COPY` plus `TYPE`/`DIRLIST` verification, `FILETEST`, `SPAWNDEMO` with PEXE and ELF64 children, usage exit statuses, flat page counts across three runs, `CHKDSK`, and reboot persistence |
+| `verify-libc` | 26 checks over two boots of one PavanFS image: boot counts (53 PEXE, 37 ELF64), the ten demo programs, `STRINGTEST`/`MEMTEST`/`FORMATTEST`, `ECHO` argv including a quoted argument, `CAT` content and errno text, `COUNT` line/word/byte counts, `COPY` plus `TYPE`/`DIRLIST` verification, `FILETEST`, `SPAWNDEMO` with PEXE and ELF64 children, usage exit statuses, flat page counts across three runs, `CHKDSK`, and reboot persistence |
 | `verify-heap` | 39 checks: boot counts, `RUN` listing, all seven `HEAP` demos, `HEAPCHILD` with four waited children plus one orphan, two concurrent `HEAPSTRESS` instances, live heap pages in `USERINFO`, `KILL` of an allocation loop, three repeated runs with flat page counts, and the existing PEXE/ELF64 demos |
 | `verify-blocking` | 41 checks: `VER`/`RUN` listing, `BLOCKREAD` blocks before input and wakes with bounded latency, partial reads, zero-length and invalid buffers, repeated reads, `MULTIWAIT` with two waiters and exclusive consumption, `READTIMEOUT` timeouts and event wake, `SCHED` blocks/wakes/timeouts and idle CPU, a child running while its parent is blocked, three `INPUTSTRESS` cycles, Ctrl+C killing a blocked heap holder, an orphaned blocked child, `KILL` of a blocked `WAIT` parent, existing PEXE/ELF64 input, and flat page counts |
+| `verify-ipc` | 22 checks: M16 version, `RUN` listing, `PIPEDEMO`, `IPCDEMO`, `MQDEMO`, `PIPESTRESS`, `PIPEBLOCK`, `IPCFAIL`, all four `|` pipeline shapes (`help | pipecat` included), `PIPEIDLE` blocked in a read then `KILL`, active IPC objects back to zero, no user process left, flat page counts after repeated runs, and the existing PEXE/ELF64 images |
 | `verify-userfs` | 27 checks over two boots of one PavanFS image: `FORMAT`, `FCREATE`, `FREAD`, `FAPPEND`, `FDIR`, `FSTAT`, `FREMOVE`, `FERRORS`, two concurrent `FMULTI` processes, `FHOLD` exiting with an open descriptor, `DEL` invalidating another process's handle, repeated runs leaving pages and blocks unchanged, `CHKDSK`, and reboot persistence |
 | `verify-usb` | 38 checks over four boots: xHCI detection, device enumeration, `USB`/`USBINFO` output, `FORMAT` on a stick, `PAVANFS1` superblock on the image, file create/read/copy, `CHKDSK`, reboot persistence, read-only session leaves the image byte-identical, `MOUNT` switching between the ATA disk and the stick, a controller with no device attached, and live mode keeping the internal ATA disk read-only while the stick owns `C:` |
 | `verify-faults` | `#BP` and `#PF` dumps with `CR2`, halting instead of rebooting |
@@ -1046,6 +1061,15 @@ process.
 | 22 | `SYS_GETPPID` | - | parent pid, `0` if orphaned |
 | 23 | `SYS_HEAP_GROW` | pages | new heap size in pages |
 | 24 | `SYS_READ_TIMEOUT` | buffer, length, ms | bytes, `-EAGAIN` on timeout |
+| 25 | `SYS_PIPE` | `int[2]` | `0`, read fd then write fd |
+| 26 | `SYS_PIPE_READ` | fd, buffer, length | bytes, `0` at EOF |
+| 27 | `SYS_PIPE_WRITE` | fd, buffer, length | bytes, `-EPIPE` without readers |
+| 28 | `SYS_DUP` | fd | lowest free descriptor |
+| 29 | `SYS_DUP2` | fd, newfd | `newfd` |
+| 30 | `SYS_MQ_CREATE` | - | queue descriptor |
+| 31 | `SYS_MQ_SEND` | fd, message, length | `0`, blocks while full |
+| 32 | `SYS_MQ_RECV` | fd, buffer, capacity | message length, blocks while empty |
+| 33 | `SYS_SPAWN_FDS` | name/path, argv, argc, `r10` seed table | child pid |
 
 `SYS_EXIT`, `SYS_YIELD`, `SYS_SLEEP` and the fault path return the scheduler's
 decision instead of a value: the saved interrupt frame *is* the process state,
@@ -1479,6 +1503,118 @@ checks that the free page count is unchanged after every scenario.
 - `aligned_alloc` accepts power-of-two alignments only and does not implement
   `posix_memalign`.
 
+## Inter-process communication
+
+Milestone 16 adds two anonymous IPC objects and the descriptor plumbing that
+lets a parent hand them to a child.
+
+### Kernel objects
+
+`kernel/lib/ipc.c` owns fixed tables, so no IPC operation allocates:
+
+| Object | Limit | Storage | Semantics |
+|---|---|---|---|
+| Pipe | 16 live pipes | 4096-byte ring | Byte stream, separate read/write reference counts |
+| Message queue | 8 live queues | 8 messages x 256 bytes | Datagrams, one descriptor can send and receive |
+
+A pipe descriptor carries one reference for one endpoint. `SYS_PIPE` creates
+the object with zero references, allocates a read descriptor and a write
+descriptor, and retains each side once. `SYS_DUP`/`SYS_DUP2` copy the
+descriptor and take another reference. Closing the last writer wakes every
+reader, which then sees EOF; closing the last reader wakes every writer, which
+then gets `-EPIPE` (or the bytes it already wrote). The object returns to the
+table when both reference counts reach zero. A queue has one reference count
+and is freed when the last descriptor closes.
+
+The kernel never maps an IPC buffer into a user address space. Data crosses
+the boundary through `uspace_user_range()`-validated copies in
+`kernel/arch/x86_64/syscall.c`; the ring and message arrays live in kernel
+memory. There is no arbitrary physical-memory mapping and no way for a process
+to name another process's object.
+
+### Descriptor inheritance
+
+`SYS_SPAWN_FDS` takes an extra `r10` pointer to:
+
+```c
+struct user_spawn_fds {
+    uint32_t count;
+    int32_t fds[USER_SPAWN_FD_MAX];
+    int32_t stdin_fd;
+    int32_t stdout_fd;
+};
+```
+
+`user_exec_dispatch_fds()` validates the whole structure, every descriptor and
+the two redirections before it copies anything into the child. The child gets
+the same descriptor numbers, with its own reference to each object; the parent
+may close its copies immediately. `stdin_fd` must name an inherited readable
+pipe and `stdout_fd` an inherited writable pipe, or the spawn fails with
+`-EINVAL`. The child's `SYS_READ` and `SYS_WRITE` consult `stdin_fd` and
+`stdout_fd`; `-1` keeps the console.
+
+### Blocking and cleanup
+
+A reader blocks on the pipe's reader wait queue while the pipe is empty and a
+writer exists. A writer blocks on the writer queue while the ring is full. A
+syscall runs through an interrupt gate, so a ring update cannot be preempted;
+the shell-side pipeline helpers take the preemption lock for the same reason.
+`wait_progress` records how many bytes a restarted write already copied, so a
+large write is never duplicated. Queue sends block while the queue is full and
+receives block while it is empty. A zero-length pipe read returns `0`; a
+zero-length pipe write returns `0`; a zero-length queue send or receive is
+`-EMSGSIZE`.
+
+Every process exit path releases the descriptor table through
+`user_fs_release()`. That drops IPC references, wakes the opposite endpoint and
+frees the object when the last reference goes away. A process killed while
+blocked on a pipe is detached from the wait queue by the normal kill path, so
+`KILL` returns the pipe and its pages instead of leaking them.
+
+### Shell pipelines
+
+`kernel/lib/shell_parse.c` turns `|` into its own argument token. The shell
+runs exactly two commands:
+
+- program | program: a real kernel pipe, both children spawned with inherited
+  descriptors;
+- builtin | builtin: the first builtin's console output is captured into an
+  8 KiB buffer and passed to `FIND`;
+- builtin | program: the captured buffer is written through a real pipe to the
+  child's standard input;
+- program | builtin: the shell drains the pipe into the capture buffer and
+  `FIND` filters it.
+
+`FIND "text"` prints matching lines. `RUN` and `SPAWN` are asynchronous and are
+not pipeline stages; use the embedded program name directly, for example
+`pipeproducer | pipecat`.
+
+### User API
+
+`<uipc.h>` is the public layer:
+
+```c
+int upipe(int fds[2]);
+long pipe_read(int fd, void *buffer, size_t length);
+long pipe_write_some(int fd, const void *buffer, size_t length);
+long pipe_write(int fd, const void *buffer, size_t length);
+int pipe_close(int fd);
+int pipe_dup(int fd);
+int pipe_dup2(int fd, int newfd);
+
+int mq_create(void);
+int mq_send(int fd, const void *message, size_t length);
+long mq_receive(int fd, void *message, size_t capacity);
+int mq_close(int fd);
+
+long uspawn_fds(const char *program, const char *const *argv,
+                const int *fds, int fd_count, int stdin_fd, int stdout_fd);
+```
+
+`pipe_write()` loops over `SYS_PIPE_WRITE` until the whole buffer is written;
+`pipe_write_some()` exposes the first partial count. The raw wrappers
+(`sys_pipe*`, `sys_dup*`, `sys_mq*`, `sys_spawn_fds`) live in `<usys.h>`.
+
 ## User file system access
 
 Milestone 10 gives a ring 3 process its own file descriptors. The kernel entry
@@ -1515,8 +1651,9 @@ runtime turns them into text.
 
 `struct fd_table` is embedded in the PCB (`kernel/include/fdtable.h`,
 `kernel/lib/fdtable.c`) and holds `FD_MAX` (16) entries. Each entry stores the
-VFS node, the kind (`FD_KIND_FILE` or `FD_KIND_DIR`), the access bits, the
-current offset, the directory cursor and the `O_APPEND` flag. `fd_alloc()`
+VFS node, the kind (`FD_KIND_FILE`, `FD_KIND_DIR`, `FD_KIND_PIPE` or
+`FD_KIND_MQ`), the access bits, the current offset, the directory cursor, the
+`O_APPEND` flag and, for IPC, the internal object index. `fd_alloc()`
 takes the first free slot, `fd_get()` validates the index on every operation,
 and `fd_close_all()` releases the whole table.
 
@@ -1746,11 +1883,12 @@ window.
   data page, a four page stack and the 16 MiB heap window. There is no `brk`,
   no `mmap`, no shared mapping and no way to choose a virtual address; the heap
   grows upward only and never shrinks until the process exits.
-- `SYS_READ` blocks on a single keyboard wait queue; `SYS_READ_TIMEOUT` adds an
-  absolute PIT deadline with tick granularity (10 ms at 100 Hz). There is no
-  `poll`/`select`, no pipe or file wait queue, and only the console owner may
-  consume keys. Ctrl+C is the only foreground signal and it only terminates
-  the console owner.
+- `SYS_READ` blocks on the keyboard wait queue; when `stdin_fd` names a pipe
+  it blocks on that pipe instead. `SYS_READ_TIMEOUT` adds an absolute PIT
+  deadline with tick granularity (10 ms at 100 Hz). There is no
+  `poll`/`select`, no file wait queue, and only the console owner may consume
+  keys. Ctrl+C is the only foreground signal and it only terminates the
+  console owner.
 - Kernel threads still run in ring 0 with the kernel address space; only
   processes created by `RUN`, `EXEC` or `SPAWN` are isolated, and `SPAWN` can
   only load an embedded or `C:` image, never an arbitrary in-memory one.
@@ -1768,9 +1906,14 @@ window.
 - No `join`/`wait`, no exit codes visible from the shell, no task arguments, no
   named task instances (`START COUNT` twice gives two `COUNT` rows), and a task
   cannot create another task.
-- `thread_sleep()` is the only blocking primitive, so there is no I/O wait, no
-  semaphore, no mutex and no message queue. The shell never blocks, it polls the
-  keyboard ring buffer and halts between keystrokes.
+- IPC is anonymous and local: a pipe or queue has no name, no `fork`, no
+  `mmap` sharing and no descriptor passing over a socket. A queue holds at most
+  8 messages of 256 bytes, a pipe 4 KiB, and the kernel has 16 pipes and 8
+  queues in total. A blocked queue sender is not woken when every receiver
+  closes; the descriptor must be closed or the peer must receive.
+- The shell supports exactly two commands in a pipeline. A builtin on one side
+  is captured through an 8 KiB buffer and only `FIND` consumes that input;
+  `RUN`/`SPAWN` are asynchronous and are not pipeline stages.
 - The user heap only grows: `free()` coalesces but never unmaps pages, so a
   process keeps its peak mapping (up to 16 MiB) until it exits. There is no
   `mmap`, no `sbrk`, no `SYS_HEAP_SHRINK` and no guard page between the heap and
@@ -1809,9 +1952,9 @@ window.
 
 ## Next milestone
 
-Milestone 15 is complete; the next milestone must be approved first. Natural
+Milestone 16 is complete; the next milestone must be approved first. Natural
 candidates: `SYS_LSEEK` and `SYS_TRUNCATE` to remove the file API limitations
 above, heap shrinking (`SYS_HEAP_SHRINK`) and a real `mmap`, signals and a user
 `KILL`/`EXEC` pair, partition-aware volumes (`mount 1` selecting `usb0p2`
-instead of the whole stick), or a second wait queue for pipes and the file
-system.
+instead of the whole stick), named pipes or UNIX-style sockets, or a
+non-blocking `poll`/`select` over console, pipe and queue descriptors.

@@ -76,6 +76,9 @@ void shell_run(void)
     char line[SHELL_MAX_LINE];
 
     state.cwd = vfs_root();
+    state.input = NULL;
+    state.input_length = 0;
+    state.input_pos = 0;
 
     for (;;) {
         print_prompt(&state);

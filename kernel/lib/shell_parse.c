@@ -13,6 +13,7 @@ static char arg_store[ARG_STORE_SIZE];
 /* Redirection tokens are static literals so they cost no storage. */
 static char redirect_out[] = ">";
 static char redirect_append[] = ">>";
+static char pipe_token[] = "|";
 
 int shell_parse(char *line, struct shell_args *args)
 {
@@ -34,6 +35,12 @@ int shell_parse(char *line, struct shell_args *args)
 
         if (args->count >= SHELL_MAX_ARGS)
             break;
+
+        if (*src == '|') {
+            src++;
+            args->argv[args->count++] = pipe_token;
+            continue;
+        }
 
         if (*src == '>') {
             src++;
@@ -60,7 +67,7 @@ int shell_parse(char *line, struct shell_args *args)
                 continue;
             }
 
-            if (!quoted && (c == ' ' || c == '\t' || c == '>'))
+            if (!quoted && (c == ' ' || c == '\t' || c == '>' || c == '|'))
                 break;
 
             if (length + 1 < sizeof(token))

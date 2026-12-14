@@ -14,6 +14,7 @@
 #include <keyboard.h>
 #include <pmm.h>
 #include <user.h>
+#include <ipc.h>
 #include <user_fs.h>
 #include <wait_queue.h>
 
@@ -98,6 +99,8 @@ static struct process *create_thread(const char *name, void (*entry)(void *),
     process->start.entry = entry;
     process->start.arg = arg;
     process->exit_code = 0;
+    process->stdin_fd = -1;
+    process->stdout_fd = -1;
     *(volatile uint64_t *)stack = PROC_STACK_CANARY;
 
     process->rsp = build_initial_frame(process);
@@ -186,8 +189,45 @@ int thread_spawn(const char *name, void (*entry)(void *), void *arg)
     return (int)process->pid;
 }
 
-int thread_spawn_user(const char *name, const struct user_image *image,
-                      int *image_status)
+static int apply_seeds(struct process *process, const struct fd_seed *seeds,
+                       int seed_count, int stdin_fd, int stdout_fd)
+{
+    if (seed_count < 0 || seed_count > FD_MAX)
+        return -1;
+
+    for (int i = 0; i < seed_count; i++) {
+        if (seeds == NULL || seeds[i].fd < 0 || seeds[i].fd >= FD_MAX ||
+            seeds[i].entry.kind == FD_KIND_NONE)
+            return -1;
+
+        if (fd_install(&process->fds, seeds[i].fd, &seeds[i].entry) != FD_OK)
+            return -1;
+
+        ipc_fd_retain(&seeds[i].entry);
+    }
+
+    if (stdin_fd >= 0 && fd_get(&process->fds, stdin_fd) == NULL)
+        return -1;
+
+    if (stdout_fd >= 0 && fd_get(&process->fds, stdout_fd) == NULL)
+        return -1;
+
+    process->stdin_fd = stdin_fd;
+    process->stdout_fd = stdout_fd;
+    return 0;
+}
+
+static void discard_process(struct process *process)
+{
+    user_fs_release(process);
+    user_release(process);
+    pmm_free_pages((void *)(uintptr_t)process->stack_base, PROC_STACK_PAGES);
+    proc_release(&procs, process);
+}
+
+int thread_spawn_user_seeded(const char *name, const struct user_image *image,
+                             const struct fd_seed *seeds, int seed_count,
+                             int stdin_fd, int stdout_fd, int *image_status)
 {
     if (!scheduler_ready || image == NULL || !proc_name_valid(name))
         return USER_EINVAL;
@@ -204,10 +244,12 @@ int thread_spawn_user(const char *name, const struct user_image *image,
 
     int rc = user_setup(process, image, image_status);
 
+    if (rc == USER_OK && apply_seeds(process, seeds, seed_count, stdin_fd,
+                                     stdout_fd) != 0)
+        rc = USER_EINVAL;
+
     if (rc != USER_OK) {
-        pmm_free_pages((void *)(uintptr_t)process->stack_base,
-                       PROC_STACK_PAGES);
-        proc_release(&procs, process);
+        discard_process(process);
         irq_restore(flags);
         return rc;
     }
@@ -219,8 +261,17 @@ int thread_spawn_user(const char *name, const struct user_image *image,
     return (int)process->pid;
 }
 
-int thread_spawn_elf(const char *name, const void *image, uint64_t size,
-                     int argc, const char *const *argv, int *elf_status)
+int thread_spawn_user(const char *name, const struct user_image *image,
+                      int *image_status)
+{
+    return thread_spawn_user_seeded(name, image, NULL, 0, -1, -1,
+                                    image_status);
+}
+
+int thread_spawn_elf_seeded(const char *name, const void *image, uint64_t size,
+                            int argc, const char *const *argv,
+                            const struct fd_seed *seeds, int seed_count,
+                            int stdin_fd, int stdout_fd, int *elf_status)
 {
     if (!scheduler_ready || image == NULL || !proc_name_valid(name))
         return USER_EINVAL;
@@ -237,10 +288,12 @@ int thread_spawn_elf(const char *name, const void *image, uint64_t size,
 
     int rc = user_setup_elf(process, image, size, argc, argv, elf_status);
 
+    if (rc == USER_OK && apply_seeds(process, seeds, seed_count, stdin_fd,
+                                     stdout_fd) != 0)
+        rc = USER_EINVAL;
+
     if (rc != USER_OK) {
-        pmm_free_pages((void *)(uintptr_t)process->stack_base,
-                       PROC_STACK_PAGES);
-        proc_release(&procs, process);
+        discard_process(process);
         irq_restore(flags);
         return rc;
     }
@@ -250,6 +303,13 @@ int thread_spawn_elf(const char *name, const void *image, uint64_t size,
     irq_restore(flags);
 
     return (int)process->pid;
+}
+
+int thread_spawn_elf(const char *name, const void *image, uint64_t size,
+                     int argc, const char *const *argv, int *elf_status)
+{
+    return thread_spawn_elf_seeded(name, image, size, argc, argv, NULL, 0,
+                                   -1, -1, elf_status);
 }
 
 uint64_t thread_exit_current(struct interrupt_frame *frame, int status)
@@ -517,7 +577,10 @@ static void thread_finish(struct process *process, int status)
 
     process->wake_tick = 0;
     process->wait_deadline = 0;
+    process->wait_progress = 0;
     process->wait_timed_out = false;
+    process->stdin_fd = -1;
+    process->stdout_fd = -1;
 
     proc_orphan_children(&procs, process->pid);
     sched_add_zombie(&sched, process);

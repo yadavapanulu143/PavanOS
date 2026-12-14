@@ -15,6 +15,7 @@
 #include <gdt.h>
 #include <heap.h>
 #include <io.h>
+#include <ipc.h>
 #include <isr.h>
 #include <keyboard.h>
 #include <kheap.h>
@@ -180,6 +181,7 @@ void kmain(uint32_t magic, uint32_t mb_info)
 
     /* File system syscalls: serialise VFS access and install the handle hooks
      * before any task can reach the shell. */
+    ipc_init();
     user_fs_init();
 
     if (pit_init(THREAD_TIMER_HZ) != PIT_OK) {
