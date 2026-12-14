@@ -1,0 +1,4 @@
+PavanOS sample text.
+The quick brown fox jumps over the lazy dog.
+Second line with  multiple   spaces.
+Third line.

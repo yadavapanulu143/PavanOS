@@ -20,6 +20,7 @@ make verify-user    # ring 3: RUN, syscalls, fault isolation, no page leaks
 make verify-userfs  # ring 3 file I/O over a persistent PavanFS image
 make verify-elf     # ELF64 loader: RUN/EXEC, argv, malformed images, leaks
 make verify-process # parent/child: SPAWN, WAIT, orphans, zombies, leaks
+make verify-libc    # user library: strings, formatting, files, spawn, reboot
 make verify-faults  # fault injection (#BP, #PF) must panic and halt
 make run-disk       # interactive boot with a disk image
 make run-usb        # interactive boot with a USB stick (qemu-xhci)
@@ -72,12 +73,19 @@ kernel/shell/    shell.c (line editor), shell_cmds.c, shell_mem.c (MEM/MEMTEST),
                  shell_sched.c (TASKLIST/KILL/START/SCHED + built-in tasks),
                  shell_pci.c (PCI), shell_usb.c (USB/USBINFO/MOUNT),
                  shell_user.c (RUN/EXEC/USERINFO)
-user/            user.ld, elf.ld, elf_start.S, runtime.c/h (syscall wrappers,
-                 strings, console and file helpers) and the ring 3 programs
-                 (PEXE images and ELF64 test programs are built by
+user/            user.ld, elf.ld, elf_start.S, runtime.c/h (syscall wrappers
+                 and the milestone 9-12 helpers) and the ring 3 programs
+                 (PEXE images and ELF64 programs are built by
                  scripts/mkuser.py and linked in as user_images.c and
                  elf_images.c)
-tests/host/      one test binary per kernel/lib or kernel/fs module
+user/include/    public library headers: usys.h, ustring.h, umemory.h,
+                 ustdio.h, ustdlib.h, ufile.h, uprocess.h, ustart.h, uapp.h
+user/lib/        string, memory, format (printf core), stdio (console),
+                 stdlib (conversions, uerrstr, abort), file (streams,
+                 directories), process (spawn/wait wrappers) and start
+                 (shared entry/exit shim)
+tests/host/      one test binary per kernel/lib, kernel/fs or user/lib module
+tests/data/      sample.txt for the library demo image
 scripts/         qemu_harness.py, mkuser.py (PEXE/ELF tables and malformed
                  fixtures), mkfs_pfs.py (formatted images with files), and
                  verify-*.py driven by QEMU serial/sendkey
@@ -178,6 +186,30 @@ scripts/         qemu_harness.py, mkuser.py (PEXE/ELF tables and malformed
   runnable thread while the lock keeps the scheduler from returning to it
   (this hung `FORMAT C:` on a USB stick).
 
+- User library (`user/lib/`): every function must tolerate `NULL` and a zero
+  length, and no module may call a libc function it does not implement (all
+  user objects are built with `-fno-builtin`, so gcc cannot rewrite a loop
+  into a call to itself). The library is linked into every PEXE and ELF64
+  image: no SSE, no floating point, no kernel-only headers.
+- `user/lib/start.c` is the only startup shim: it resolves
+  `uapp_main(argc, argv)`, legacy `main(void)` and legacy `elf_main(argc,
+  argv)` through weak references and exits 127 when none is defined. Do not
+  add another `_start`; `elf_start.S` calls `__uapp_start` and the PEXE
+  build gets its `_start` from the same file.
+- Streams and directory handles come from fixed per-process pools (8 `FILE`,
+  4 `UDIR`). `fopen("w")` is delete-then-create because the ABI has no
+  truncate, and there is no `fseek`: add `SYS_LSEEK`/`SYS_TRUNCATE` to the
+  kernel before promising them, and never fake a seek by reopening (that
+  truncates in `w` mode and loses the descriptor offset).
+- Console output from the library is unbuffered on purpose: a ring 3 fault
+  must not lose printed text, and `printf`, `puts` and the legacy `uputs`
+  must stay in order. Do not add a static output buffer.
+- A new library module needs a `tests/host/test_u*.c` built with
+  `USER_TEST_CFLAGS` (it compiles the real `user/lib` source) and listed in
+  `HOST_TESTS`. A new demo program goes in `USER_PROGS` (PEXE, no argv) or
+  `ELF_PROGS` (ELF64, receives argv) and gets a check in
+  `scripts/verify-libc.py`.
+
 ## Conventions
 
 - C11, 4-space indent, 80 columns, `snake_case`, `struct foo` without typedefs.
@@ -185,7 +217,8 @@ scripts/         qemu_harness.py, mkuser.py (PEXE/ELF tables and malformed
   `foo_status_string()`; no aborts, callers handle errors.
 - Comments explain why, not what. No changelog comments.
 - New pure logic goes in `kernel/lib/` with a matching `tests/host/test_*.c`
-  added to `HOST_TESTS` in the Makefile.
+  added to `HOST_TESTS` in the Makefile; new ring 3 library logic goes in
+  `user/lib/` with a matching `tests/host/test_u*.c`.
 - New shell command: handler in `shell_cmds.c`/`shell_mem.c`/`shell_sched.c`/
   `shell_pci.c`/`shell_usb.c`, prototype in `shell_cmds.h`, table entry, `HELP`
   summary, and `scripts/verify-shell.py` expectation (count in the check name

@@ -50,33 +50,47 @@ DISK_ARGS  := -drive file=$(DISK_IMG),format=raw,if=ide,index=0
 # kernel image as PEXE flat binaries.
 USER_DIR    := user
 USER_BUILD  := $(BUILD)/user
+# -fno-builtin keeps gcc from turning the library's own loops into calls to
+# themselves, and keeps the NULL-tolerant helpers behaving as documented.
 USER_CFLAGS := -m64 -std=gnu11 -O2 -g -ffreestanding -fno-pie -fno-pic \
 	-fno-stack-protector -fno-asynchronous-unwind-tables \
-	-fno-unwind-tables -mno-red-zone -mcmodel=large \
-	-mgeneral-regs-only -Wall -Wextra -Werror -I$(USER_DIR) -Ikernel/include
+	-fno-unwind-tables -mno-red-zone -mcmodel=large -fno-builtin \
+	-ffunction-sections -fdata-sections -ffile-prefix-map=$(CURDIR)=. \
+	-mgeneral-regs-only -Wall -Wextra -Werror -I$(USER_DIR) \
+	-I$(USER_DIR)/include -Ikernel/include
 USER_PROGS  := hello getpid yield sleeper exiter faulter privtest kwrite \
-	isolate spin echo fcreate fread fappend fdir fstat fremove ferrors \
+	isolate spin fcreate fread fappend fdir fstat fremove ferrors \
 	fmulti fhold childsleep childfail spawntest waittest multichild \
 	orphantest reaptest
 USER_IMAGES := $(patsubst %,$(USER_BUILD)/%.pex,$(USER_PROGS))
 USER_GEN    := $(BUILD)/user_images.c
 
+# Standard library: every user image links the same objects.
+USER_LIB_SRC  := $(wildcard $(USER_DIR)/lib/*.c)
+USER_LIB_OBJS := $(patsubst $(USER_DIR)/lib/%.c,$(USER_BUILD)/lib/%.o,\
+        $(USER_LIB_SRC))
+
 # Static ELF64 programs. The valid images exercise ring 3 and the syscall ABI;
 # the fixtures are deliberately malformed and must be rejected before any
 # user page is mapped.
 ELF_PROGS    := elfhello elfargs elfexit elfwrite elfread elffault \
-        childsleepelf
+        childsleepelf echo cat copy count dirlist spawndemo memtest \
+        stringtest formattest filetest
 ELF_FIXTURES := elfbadmagic elfbadclass elfbaddata elfbadversion \
         elfbadarch elfbadtype elftruncated elfbadphdr elfbadentry \
         elfbadphnum elfbadphentsize elfbadehs elfwxe elfbadalign \
         elfbadfilesz elfbadmemsz elfbadflags elfbadoffset elfoverlap
 ELF_BUILD    := $(BUILD)/elf
-ELF_CFLAGS   := $(USER_CFLAGS) -DUSER_ELF -ffunction-sections -fdata-sections
+ELF_CFLAGS   := $(USER_CFLAGS) -DUSER_ELF
 ELF_IMAGES   := $(patsubst %,$(ELF_BUILD)/%.elf,$(ELF_PROGS))
+ELF_LIB_OBJS := $(patsubst $(USER_DIR)/lib/%.c,$(ELF_BUILD)/lib/%.o,\
+        $(USER_LIB_SRC))
 ELF_FIXTURE_IMAGES := $(patsubst %,$(ELF_BUILD)/%.elf,$(ELF_FIXTURES))
 ELF_GEN      := $(BUILD)/elf_images.c
 ELF_TEST_IMG := $(BUILD)/elf-test.img
 PROCESS_TEST_IMG := $(BUILD)/process-test.img
+LIBC_TEST_IMG := $(BUILD)/libc-test.img
+LIBC_SAMPLE   := tests/data/sample.txt
 
 HOST_CC     ?= gcc
 HOST_CFLAGS := -std=gnu11 -O2 -Wall -Wextra -Werror -Ikernel/include
@@ -89,7 +103,7 @@ TEST_BIN    := $(BUILD)/tests
 	usb-image verify-usb-image run-usb-image \
 	fault-iso verify-faults usb run-usb \
 	test test-host test-qemu disk disk-fresh run-disk clean
-.PHONY: verify-user verify-userfs verify-elf verify-process
+.PHONY: verify-user verify-userfs verify-elf verify-process verify-libc
 
 all: kernel
 
@@ -112,16 +126,22 @@ $(USER_BUILD)/runtime.o: $(USER_DIR)/runtime.c
 	@mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
-$(USER_BUILD)/%.elf: $(USER_BUILD)/%.o $(USER_BUILD)/runtime.o $(USER_DIR)/user.ld
+$(USER_BUILD)/lib/%.o: $(USER_DIR)/lib/%.c
 	@mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -nostdlib --build-id=none -T $(USER_DIR)/user.ld \
-	-o $@ $< $(USER_BUILD)/runtime.o
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+$(USER_BUILD)/%.elf: $(USER_BUILD)/%.o $(USER_BUILD)/runtime.o \
+	$(USER_LIB_OBJS) $(USER_DIR)/user.ld
+	@mkdir -p $(dir $@)
+	$(LD) -m elf_x86_64 -nostdlib --build-id=none --gc-sections \
+	-T $(USER_DIR)/user.ld -o $@ $< $(USER_BUILD)/runtime.o \
+	$(USER_LIB_OBJS)
 
 $(USER_BUILD)/%.pex: $(USER_BUILD)/%.elf scripts/mkuser.py
 	@python3 scripts/mkuser.py image $< $@
 
 $(USER_GEN): $(USER_IMAGES) scripts/mkuser.py
-	@python3 scripts/mkuser.py table $(USER_BUILD) $@
+	@python3 scripts/mkuser.py table $(USER_BUILD) $@ $(USER_PROGS)
 
 $(BUILD)/user_images.o: $(USER_GEN)
 	@mkdir -p $(dir $@)
@@ -139,12 +159,17 @@ $(ELF_BUILD)/elf_start.o: $(USER_DIR)/elf_start.S
 	@mkdir -p $(dir $@)
 	$(AS) --64 $< -o $@
 
+$(ELF_BUILD)/lib/%.o: $(USER_DIR)/lib/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(ELF_CFLAGS) -c $< -o $@
+
 $(ELF_BUILD)/%.elf: $(ELF_BUILD)/%.o $(ELF_BUILD)/runtime_elf.o \
-	$(ELF_BUILD)/elf_start.o $(USER_DIR)/elf.ld
+	$(ELF_BUILD)/elf_start.o $(ELF_LIB_OBJS) $(USER_DIR)/elf.ld
 	@mkdir -p $(dir $@)
 	$(LD) -m elf_x86_64 -nostdlib --build-id=none -s --gc-sections \
 	-z max-page-size=4096 -T $(USER_DIR)/elf.ld -o $@ $< \
-	$(ELF_BUILD)/runtime_elf.o $(ELF_BUILD)/elf_start.o
+	$(ELF_BUILD)/runtime_elf.o $(ELF_BUILD)/elf_start.o \
+	$(ELF_LIB_OBJS)
 
 $(ELF_BUILD)/elfbadmagic.elf: $(ELF_BUILD)/elfhello.elf scripts/mkuser.py
 	@python3 scripts/mkuser.py corrupt $< $@ magic
@@ -204,7 +229,8 @@ $(ELF_BUILD)/elfoverlap.elf: $(ELF_BUILD)/elfhello.elf scripts/mkuser.py
 	@python3 scripts/mkuser.py corrupt $< $@ overlap
 
 $(ELF_GEN): $(ELF_IMAGES) $(ELF_FIXTURE_IMAGES) scripts/mkuser.py
-	@python3 scripts/mkuser.py elftable $(ELF_BUILD) $@
+	@python3 scripts/mkuser.py elftable $(ELF_BUILD) $@ $(ELF_PROGS) \
+	$(ELF_FIXTURES)
 
 $(BUILD)/elf_images.o: $(ELF_GEN)
 	@mkdir -p $(dir $@)
@@ -225,6 +251,10 @@ $(PROCESS_TEST_IMG): $(USER_BUILD)/childsleep.pex $(ELF_BUILD)/elfargs.elf \
 	ELFARGS.ELF=$(ELF_BUILD)/elfargs.elf \
 	BADEXEC.TXT=kernel/include/version.h
 
+# Standard library demo image: one text file for CAT/COUNT/COPY/DIRLIST.
+$(LIBC_TEST_IMG): $(LIBC_SAMPLE) kernel/include/version.h scripts/mkfs_pfs.py
+	@python3 scripts/mkfs_pfs.py $@ 32768 \
+	SAMPLE.TXT=$(LIBC_SAMPLE) VERSION.H=kernel/include/version.h
 
 
 $(KERNEL_ELF): $(OBJS) boot/link.ld
@@ -359,7 +389,9 @@ HOST_TESTS := $(TEST_BIN)/test_kb_translate $(TEST_BIN)/test_char_queue \
 	$(TEST_BIN)/test_proc $(TEST_BIN)/test_sched $(TEST_BIN)/test_pit \
 	$(TEST_BIN)/test_pci $(TEST_BIN)/test_usb $(TEST_BIN)/test_volumes \
 	$(TEST_BIN)/test_uptr $(TEST_BIN)/test_user_image \
-	$(TEST_BIN)/test_fdtable $(TEST_BIN)/test_elf
+	$(TEST_BIN)/test_fdtable $(TEST_BIN)/test_elf \
+	$(TEST_BIN)/test_ustring $(TEST_BIN)/test_umemory \
+	$(TEST_BIN)/test_uformat $(TEST_BIN)/test_ustdlib
 
 test-host: $(HOST_TESTS)
 	@for test in $(HOST_TESTS); do echo "== $$test"; $$test || exit 1; done
@@ -443,6 +475,27 @@ $(TEST_BIN)/test_elf: tests/host/test_elf.c kernel/lib/elf.c kernel/lib/kstring.
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
 
+# User-space library tests compile the same sources the applications use.
+USER_TEST_CFLAGS := -std=gnu11 -O2 -Wall -Wextra -Werror \
+	-I$(USER_DIR)/include -Ikernel/include -fno-builtin
+
+$(TEST_BIN)/test_ustring: tests/host/test_ustring.c $(USER_DIR)/lib/string.c
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(USER_TEST_CFLAGS) $^ -o $@
+
+$(TEST_BIN)/test_umemory: tests/host/test_umemory.c $(USER_DIR)/lib/memory.c
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(USER_TEST_CFLAGS) $^ -o $@
+
+$(TEST_BIN)/test_uformat: tests/host/test_uformat.c $(USER_DIR)/lib/format.c \
+	$(USER_DIR)/lib/string.c
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(USER_TEST_CFLAGS) $^ -o $@
+
+$(TEST_BIN)/test_ustdlib: tests/host/test_ustdlib.c $(USER_DIR)/lib/stdlib.c
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(USER_TEST_CFLAGS) $^ -o $@
+
 $(TEST_BIN)/test_pit: tests/host/test_pit.c
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
@@ -459,11 +512,15 @@ $(TEST_BIN)/test_usb: tests/host/test_usb.c kernel/lib/usb.c kernel/lib/usb_msc.
 verify-elf: $(ISO) $(ELF_TEST_IMG)
 	python3 scripts/verify-elf.py $(ISO) $(ELF_TEST_IMG)
 
+# Standard library and application demos over a PavanFS image.
+verify-libc: $(ISO) $(LIBC_TEST_IMG)
+	python3 scripts/verify-libc.py $(ISO) $(LIBC_TEST_IMG)
+
 # Parent/child processes: SPAWN, WAIT, orphans and reaping.
 verify-process: $(ISO) $(PROCESS_TEST_IMG)
 	python3 scripts/verify-process.py $(ISO) $(PROCESS_TEST_IMG)
 
-test-qemu: $(ISO) $(ELF_TEST_IMG) $(PROCESS_TEST_IMG)
+test-qemu: $(ISO) $(ELF_TEST_IMG) $(PROCESS_TEST_IMG) $(LIBC_TEST_IMG)
 	python3 scripts/verify-boot.py $(ISO)
 	python3 scripts/verify-keyboard.py $(ISO)
 	python3 scripts/verify-shell.py $(ISO)
@@ -475,8 +532,14 @@ test-qemu: $(ISO) $(ELF_TEST_IMG) $(PROCESS_TEST_IMG)
 	python3 scripts/verify-userfs.py $(ISO)
 	python3 scripts/verify-elf.py $(ISO) $(ELF_TEST_IMG)
 	python3 scripts/verify-process.py $(ISO) $(PROCESS_TEST_IMG)
+	python3 scripts/verify-libc.py $(ISO) $(LIBC_TEST_IMG)
 	$(MAKE) fault-iso
 	python3 scripts/verify-faults.py $(BUILD)/fault/pavanos.iso $(BUILD)/fault-pf/pavanos.iso
+
+# Header dependencies for the user images: a runtime.h change must rebuild
+# every program that includes it (a stale object once hid a missing prototype).
+-include $(wildcard $(USER_BUILD)/*.d $(USER_BUILD)/lib/*.d)
+-include $(wildcard $(ELF_BUILD)/*.d $(ELF_BUILD)/lib/*.d)
 
 clean:
 	rm -rf $(BUILD)

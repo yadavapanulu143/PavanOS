@@ -4,7 +4,8 @@ An independent x86-64 operating system with its own kernel, its own persistent
 file system and a Windows CMD-style command shell. No GUI: the system is
 text-only, using VGA text mode and a serial console for output.
 
-**Current milestone (12): advanced process management.** GRUB loads the kernel through Multiboot 1 on BIOS and Multiboot 2
+**Current milestone (13): user-space standard library and application
+development environment.** GRUB loads the kernel through Multiboot 1 on BIOS and Multiboot 2
 on UEFI, the boot stub switches to 64-bit long mode with a 4 GiB identity map
 and a direct map, the kernel installs its own IDT, remaps the PIC, services the
 PS/2 keyboard on IRQ1 and the PIT on IRQ0, builds a physical page allocator
@@ -28,9 +29,14 @@ exit status (blocking, `WNOHANG` or wait-any), `GETPPID` reports the parent,
 and a parent that exits first leaves a running orphan that the kernel reaps
 when it finishes. A child that exits before its parent stays a zombie until
 `WAIT` releases its slot, and `KILL` on a blocked parent orphans the child
-cleanly. The ATA disk and PavanFS from milestone 4, the xHCI driver and USB
-mass storage from milestone 7, the hybrid USB image from milestone 8 and the
-shell still run on top of it.
+cleanly. Milestone 13 adds a freestanding user-space standard library
+(string, memory, formatted output, file streams, directories and process
+wrappers), a shared startup shim that accepts `uapp_main(argc, argv)` next to
+the legacy entry points, and ten demonstration applications built from that
+library; `make verify-libc` runs them over a PavanFS image and across a reboot.
+The ATA disk and PavanFS from milestone 4, the xHCI driver and USB mass storage
+from milestone 7, the hybrid USB image from milestone 8 and the shell still run
+on top of it.
 
 ```
 PAVANOS
@@ -43,7 +49,7 @@ Memory: 255 MiB usable, 65407 pages of 4 KiB, 65053 free
 Paging: 4 KiB pages, 4 windows, NX enabled
 Heap: 68 KiB mapped, 68 KiB free
 Tasks: round-robin, 100 Hz timer, 3 tick slice
-User mode: ring 3, int 0x80, 53 user programs (27 PEXE, 26 ELF64), per-process page tables
+User mode: ring 3, int 0x80, 62 user programs (26 PEXE, 36 ELF64), per-process page tables
 Disk: ATA PIO QEMU HARDDISK, 32768 sectors (16384 KiB)
 Filesystem: PavanFS, 16370 KiB free of 16371 KiB
 C:\>
@@ -615,7 +621,7 @@ kernel.
 | `USB [rescan]` | Lists the xHCI controller, the attached devices and the volumes |
 | `USBINFO <n>` | Shows one device: descriptors, endpoints, storage statistics, controller registers |
 | `MOUNT [n]` | Lists the volumes, or mounts volume `n` as drive `C:` |
-| `VER` | Prints `PavanOS [Version 0.12.0]` |
+| `VER` | Prints `PavanOS [Version 0.13.0]` |
 | `EXIT` | Leaves the interpreter and idles the kernel |
 
 Error messages follow CMD: `The system cannot find the file specified.`,
@@ -639,6 +645,7 @@ make verify-sched     # scheduler: timer, tasks, blocking, KILL, reaping, stress
 make verify-user      # ring 3: RUN, syscalls, fault isolation, address spaces, leaks
 make verify-elf       # ELF64 loader: RUN/EXEC, argv, malformed images, leaks
 make verify-process   # parent/child: SPAWN, WAIT, orphans, zombies, leaks
+make verify-libc      # user library: strings, formatting, files, spawn, reboot
 make verify-usb       # xHCI + USB stick: enumeration, FORMAT, files, reboot, MOUNT
 make verify-faults    # fault-injection builds must report and halt, not reboot
 make usb-image        # build/pavanos-usb.img: hybrid MBR, GRUB BIOS + UEFI, FAT32
@@ -649,7 +656,7 @@ Writing the image to a stick and booting it: see **Live USB boot** below.
 
 | Target | Coverage |
 |---|---|
-| `test-host` | 18111 checks: keyboard translation, ring buffer, tokenizer (including `>`/`>>`), path resolution, memfs, block layer bounds/errors/partition slices/read-only devices, volume discovery and the Live USB read-only policy (ATA vs USB by bus provenance, MOUNT/FORMAT/direct-write refusal, byte-identical internal disk), PavanFS format/mount/file/dir/rename/move/disk-full/inode-exhaustion/corruption/persistence, memory map parsing (unsorted, padded, truncated, corrupt, >4 GiB, fallback), bitmap allocation (first fit, alignment, exhaustion, double free, largest run), virtual range allocation (coalescing, 2000-step randomised alloc/free), the heap (coalescing, growth, exhaustion, alignment, corruption detection, 4000-step randomised alloc/free), the process table (pid allocation and wraparound, every legal and illegal state transition, slot reuse, name rules, table exhaustion), the scheduler (FIFO queue, three-thread round robin with the fairness bound, slice accounting, sleepers waking on the right tick, blocking, killing queued and running tasks, zombie dedup, preemption lock) the PIT divisor arithmetic, PCI configuration addressing/BAR decoding, and USB descriptor parsing plus the mass storage CBW/CSW/SCSI command set |
+| `test-host` | 18408 checks: keyboard translation, ring buffer, tokenizer (including `>`/`>>`), path resolution, memfs, block layer bounds/errors/partition slices/read-only devices, volume discovery and the Live USB read-only policy (ATA vs USB by bus provenance, MOUNT/FORMAT/direct-write refusal, byte-identical internal disk), PavanFS format/mount/file/dir/rename/move/disk-full/inode-exhaustion/corruption/persistence, memory map parsing (unsorted, padded, truncated, corrupt, >4 GiB, fallback), bitmap allocation (first fit, alignment, exhaustion, double free, largest run), virtual range allocation (coalescing, 2000-step randomised alloc/free), the heap (coalescing, growth, exhaustion, alignment, corruption detection, 4000-step randomised alloc/free), the process table (pid allocation and wraparound, every legal and illegal state transition, slot reuse, name rules, table exhaustion), the scheduler (FIFO queue, three-thread round robin with the fairness bound, slice accounting, sleepers waking on the right tick, blocking, killing queued and running tasks, zombie dedup, preemption lock) the PIT divisor arithmetic, PCI configuration addressing/BAR decoding, and USB descriptor parsing plus the mass storage CBW/CSW/SCSI command set, the user-space string/memory/formatter/conversion library (NULL handling, bounds, overlap, width/precision, truncation, tokenizer reentrancy) |
 | `verify` | Serial banner, VGA text buffer via `pmemsave`, screen dump, PS/2 controller |
 | `verify-keyboard` | QEMU `sendkey` scancodes replayed from the COM1 echo |
 | `verify-shell` | 31 checks against the in-memory backend: prompt, help, all commands, quoting, errors, `CLS` verified in the VGA buffer, `EXIT` |
@@ -659,6 +666,7 @@ Writing the image to a stick and booting it: see **Live USB boot** below.
 | `verify-user` | 37 checks: the boot line, `USERINFO` before and after a run, `RUN` listing and rejection, `SYS_WRITE`/`GETPID`/`YIELD`/`SLEEP`/`EXIT` from ring 3, page fault and `#GP` containment, `SYS_READ` from the keyboard, two live processes with distinct CR3 values, `TASKLIST` task types, `KILL`, and page counts that stay flat across repeated runs, faults and kills |
 | `verify-elf` | 22 checks: boot counts, `RUN` listing, ELF64 `argc`/`argv`, exit status, PavanFS I/O from ELF, a ring 3 fault, all nineteen malformed ELF fixtures, file-backed `EXEC` for ELF and PEXE, missing/directory errors, and flat page counts across repeated runs |
 | `verify-process` | 42 checks: boot counts, `SPAWN`/`WAIT`/`GETPPID`, the parent PID in `TASKLIST`, `WNOHANG`/blocking/wait-any, `ECHILD` and `EINVAL`, an ELF64 child with `argv`, three concurrent children, process-table exhaustion with every zombie reclaimed, an orphan that keeps running, file-backed `SPAWN` of PEXE and ELF, bad/missing programs, `KILL` of a blocked parent, and flat page counts |
+| `verify-libc` | 28 checks over two boots of one PavanFS image: boot counts (26 PEXE, 36 ELF64), the ten demo programs, `STRINGTEST`/`MEMTEST`/`FORMATTEST`, `ECHO` argv including a quoted argument, `CAT` content and errno text, `COUNT` line/word/byte counts, `COPY` plus `TYPE`/`DIRLIST` verification, `FILETEST`, `SPAWNDEMO` with PEXE and ELF64 children, usage exit statuses, flat page counts across three runs, `CHKDSK`, and reboot persistence |
 | `verify-userfs` | 27 checks over two boots of one PavanFS image: `FORMAT`, `FCREATE`, `FREAD`, `FAPPEND`, `FDIR`, `FSTAT`, `FREMOVE`, `FERRORS`, two concurrent `FMULTI` processes, `FHOLD` exiting with an open descriptor, `DEL` invalidating another process's handle, repeated runs leaving pages and blocks unchanged, `CHKDSK`, and reboot persistence |
 | `verify-usb` | 38 checks over four boots: xHCI detection, device enumeration, `USB`/`USBINFO` output, `FORMAT` on a stick, `PAVANFS1` superblock on the image, file create/read/copy, `CHKDSK`, reboot persistence, read-only session leaves the image byte-identical, `MOUNT` switching between the ATA disk and the stick, a controller with no device attached, and live mode keeping the internal ATA disk read-only while the stick owns `C:` |
 | `verify-faults` | `#BP` and `#PF` dumps with `CR2`, halting instead of rebooting |
@@ -715,17 +723,23 @@ user/           user.ld, elf.ld, elf_start.S, runtime.h, runtime.c and the
                 ring 3 programs (PEXE and ELF64 builds), including the
                 process demos CHILDSLEEP, CHILDFAIL, SPAWNTEST, WAITTEST,
                 MULTICHILD, ORPHANTEST and REAPTEST
+  include/      public library headers: usys.h, ustring.h, umemory.h,
+                ustdio.h, ustdlib.h, ufile.h, uprocess.h, ustart.h, uapp.h
+  lib/          string.c, memory.c, format.c, stdio.c, stdlib.c, file.c,
+                process.c, start.c (shared startup and exit shim)
 tests/host/     test_kb_translate, test_char_queue, test_shell_parse,
                 test_path, test_memfs, test_block, test_pfs, test_memmap,
                 test_physmap, test_vrange, test_heap, test_proc, test_sched,
                 test_pit, test_pci, test_usb, test_uptr, test_user_image,
-                test_elf
+                test_elf, test_ustring, test_umemory, test_uformat,
+                test_ustdlib
+tests/data/     sample.txt, the file the library demos read and copy
 scripts/        qemu_harness.py, mkuser.py (PEXE and ELF tables, malformed
                 fixtures), mkfs_pfs.py (formatted images with files),
                 verify-boot.py, verify-keyboard.py, verify-shell.py,
                 verify-disk.py, verify-memory.py, verify-sched.py,
                 verify-usb.py, verify-user.py, verify-elf.py,
-                verify-process.py, verify-faults.py
+                verify-process.py, verify-libc.py, verify-faults.py
 ```
 
 ## Boot flow
@@ -1146,6 +1160,107 @@ status codes back to `ENOENT`, `ENOEXEC`, `ENOMEM` and `ENOSPC` for the shell.
 `ELFARGS.ELF` and a non-executable file, runs every demo, checks the page
 count after each phase and kills a parent blocked in `WAIT`.
 
+## User-space standard library
+
+Milestone 13 turns `user/` into a small application environment. The library is
+freestanding C11 (no hosted libc), compiled into every PEXE and ELF64 image,
+and uses only the `int 0x80` ABI from milestones 9-12.
+
+### Building an application
+
+```c
+#include <uapp.h>
+
+int uapp_main(int argc, char **argv)
+{
+    printf("%d argument(s)\n", argc - 1);
+    return 0;
+}
+```
+
+Add the source to `USER_PROGS` (PEXE) or `ELF_PROGS` (ELF64) in the Makefile.
+`make` links `runtime.o`, the library objects and the startup shim; the image
+lands in `build/user/<name>.pex` or `build/elf/<name>.elf`. ELF64 is the
+recommended format because only it receives `argc`/`argv`.
+
+The startup shim (`user/lib/start.c`) accepts `uapp_main(argc, argv)`, legacy
+`main(void)` (PEXE) and legacy `elf_main(argc, argv)` (ELF64). Weak references
+mean an image that defines none of them exits 127 instead of falling into the
+data segment. `uatexit()` handlers run in reverse order from `uexit()`, which
+then calls `SYS_EXIT`; `abort()` skips them and exits 134.
+
+### Modules
+
+| Header | Contents |
+|---|---|
+| `<usys.h>` | raw `sys_*` wrappers (numbers and return values unchanged) |
+| `<ustring.h>` | `strlen`, `strnlen`, `strcmp`, `strncmp`, `strcasecmp`, `strncasecmp`, `strcpy`, `strncpy`, `strcat`, `strncat`, `strchr`, `strrchr`, `strstr`, `strtok_r` |
+| `<umemory.h>` | `memcpy`, `memmove`, `memset`, `memcmp`, `memchr` |
+| `<ustdio.h>` | `putchar`, `puts`, `printf`, `snprintf`, `vsnprintf`, `uvformat`, `getchar`, `ugets` |
+| `<ustdlib.h>` | `atoi`, `strtol`, `strtoul`, `itoa`, `utoa`, `abs`, `uerrstr`, `abort` |
+| `<ufile.h>` | `FILE`, `fopen`, `fclose`, `fread`, `fwrite`, `fgetc`, `fputc`, `fgets`, `fputs`, `feof`, `ferror`, `clearerr`, `ftell`, `fflush`, `remove`, `mkdir`, `ustat`, `ufile_errno`, `opendir`, `readdir`, `closedir` |
+| `<uprocess.h>` | `ugetpid`, `ugetppid`, `uspawn`, `uwaitpid`, `uwait`, `usleep_ms`, `uyield`, `UWAIT_NOHANG` |
+| `<ustart.h>` | `uapp_main`, `uatexit`, `uexit` |
+| `<uapp.h>` | umbrella header for applications |
+
+Contract notes:
+
+- every string and memory function treats `NULL` as the empty string and
+  never writes through a `NULL` destination; a zero length never touches a
+  pointer;
+- `snprintf` follows C99: it NUL-terminates when `size > 0`, never writes more
+  than `size - 1` bytes, and returns the length the full output would have had;
+- the formatter supports `%s %c %d %i %u %x %X %p %%`, the `-` and `0` flags,
+  width (including `*`), precision for strings and integers and the
+  `h`/`hh`/`l`/`ll`/`z`/`t`/`j` length modifiers. An unknown conversion is
+  printed literally, so a bad format string cannot walk off the argument list;
+- console output is unbuffered: a process that faults does not lose text it
+  already printed, and `printf`/`puts`/`uputs` cannot reorder each other;
+- `fopen` modes are `r`, `w`, `a`, `r+`, `w+`, `a+` (a trailing `b` is
+  ignored). `w` is delete-then-create because the ABI has no truncate call.
+  `ftell` reports the sequential offset; there is no `fseek` (see
+  Limitations);
+- streams and directory handles come from fixed pools (8 `FILE`, 4 `UDIR` per
+  process) because there is no user heap;
+- `ufile_errno()` returns the negated `SYS_*` code of the last failed file
+  operation.
+
+### Demonstration programs
+
+| Program | What it shows |
+|---|---|
+| `ECHO` | prints argv, or echoes one console line (the milestone 9 behaviour) |
+| `CAT` | `fopen`/`fread`/`fwrite` streaming and error text |
+| `COPY` | source and destination streams, truncation, byte count |
+| `COUNT` | `fgetc` loop: lines, words, bytes |
+| `DIRLIST` | `opendir`/`readdir`/`closedir` |
+| `SPAWNDEMO` | `uspawn`/`uwaitpid`/`UWAIT_NOHANG` for a PEXE and an ELF64 child |
+| `MEMTEST` | memory library, including overlapping `memmove` |
+| `STRINGTEST` | string library, `strtok_r` reentrancy, `itoa`/`atoi` |
+| `FORMATTEST` | width, zero padding, precision, truncation, `%p`, `%%` |
+| `FILETEST` | create/write/read/append/truncate/stat/remove and error paths |
+
+`make verify-libc` boots with a PavanFS image holding `SAMPLE.TXT`, runs every
+demo, checks the page count stays flat across three runs and reboots to prove
+the copied file survived.
+
+### Limitations
+
+The library does not pretend the kernel has features it lacks:
+
+- no `fseek`/`rewind` and no sparse files: the ABI has no seek call. A future
+  `SYS_LSEEK` (descriptor, offset, whence) would remove the limitation without
+  changing the descriptor layout;
+- no truncate: `fopen("w")` deletes the file first, which also invalidates
+  other processes' handles to it (documented VFS behaviour). A future
+  `SYS_TRUNCATE` would make the overwrite atomic;
+- no `malloc`: there is no `brk`/`mmap` call for ring 3, so streams come from
+  fixed pools. A `SYS_MMAP` window in `PML4[1]` is the natural next step;
+- no stdio buffering and no `FILE` locking: a process owns its streams, and
+  the console is shared through the kernel's single-reader rule;
+- PEXE images receive `argc = 0, argv = NULL` because the flat format has no
+  initial stack; build ELF64 when arguments matter.
+
 ## User file system access
 
 Milestone 10 gives a ring 3 process its own file descriptors. The kernel entry
@@ -1466,8 +1581,8 @@ window.
 
 ## Next milestone
 
-Milestone 12 is complete; the next milestone must be approved first. Natural
-candidates: a blocking `SYS_READ` with a wait queue, signals and a user
-`KILL`/`EXEC` syscall pair, demand paging or `mmap` for larger programs, or
-partition-aware volumes (`mount 1` selecting `usb0p2` instead of the whole
-stick).
+Milestone 13 is complete; the next milestone must be approved first. Natural
+candidates: `SYS_LSEEK` and `SYS_TRUNCATE` to remove the file API limitations
+above, a user `mmap`/`brk` window for a real heap, a blocking `SYS_READ` with a
+wait queue, signals and a user `KILL`/`EXEC` pair, or partition-aware volumes
+(`mount 1` selecting `usb0p2` instead of the whole stick).

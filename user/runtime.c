@@ -1,12 +1,18 @@
 /*
- * Ring 3 runtime.
+ * Legacy ring 3 runtime: raw system call wrappers and the milestone 9-12
+ * helper functions.
  *
- * The system call ABI is int 0x80 with the number in rax and the arguments in
- * rdi/rsi/rdx.  The kernel saves every register on entry, so only rax carries
- * a result back.
+ * The wrappers stay here because every user image links this object. The
+ * helpers are thin aliases over the standard library (user/lib), so there is
+ * only one implementation of each string, memory and console routine.
  */
 
 #include "runtime.h"
+
+#include <umemory.h>
+#include <ustdio.h>
+#include <ustdlib.h>
+#include <ustring.h>
 
 static inline long syscall3(long number, long a0, long a1, long a2)
 {
@@ -135,15 +141,16 @@ void uputc(char c)
 
 void uputs(const char *text)
 {
-    unsigned long length = 0;
+    if (text == NULL)
+        return;
 
-    while (text[length] != '\0')
-        length++;
+    unsigned long length = strlen(text);
 
     if (length > 0)
         sys_write(text, length);
 }
 
+/* Kept self-contained so the legacy images do not pull in the formatter. */
 void uputn(long value)
 {
     char digits[24];
@@ -152,7 +159,7 @@ void uputn(long value)
 
     if (value < 0) {
         uputc('-');
-        magnitude = (unsigned long)(-value);
+        magnitude = (unsigned long)(-(value + 1)) + 1ul;
     } else {
         magnitude = (unsigned long)value;
     }
@@ -199,121 +206,78 @@ void uputhex(unsigned long value)
 
 unsigned long ustrlen(const char *text)
 {
-    unsigned long length = 0;
-
-    while (text[length] != '\0')
-        length++;
-
-    return length;
+    return (unsigned long)strlen(text);
 }
 
 int ustrcmp(const char *left, const char *right)
 {
-    while (*left != '\0' && *left == *right) {
-        left++;
-        right++;
-    }
-
-    return (unsigned char)*left - (unsigned char)*right;
+    return strcmp(left, right);
 }
 
 char *ustrcpy(char *dst, const char *src)
 {
-    char *start = dst;
-
-    while ((*dst++ = *src++) != '\0')
-        ;
-
-    return start;
+    return strcpy(dst, src);
 }
 
 char *ustrncpy(char *dst, const char *src, unsigned long size)
 {
-    char *start = dst;
-    unsigned long used = 0;
+    if (dst == NULL || size == 0)
+        return dst;
 
-    while (used + 1 < size && src[used] != '\0') {
-        dst[used] = src[used];
-        used++;
-    }
+    if (src == NULL)
+        src = "";
 
-    if (size > 0)
-        dst[used] = '\0';
+    size_t used = strnlen(src, (size_t)size - 1);
 
-    return start;
+    memcpy(dst, src, used);
+    dst[used] = '\0';
+    return dst;
 }
 
 char *ustrcat(char *dst, const char *src)
 {
-    ustrcpy(dst + ustrlen(dst), src);
-    return dst;
+    return strcat(dst, src);
 }
 
 char *ustrstr(const char *text, const char *needle)
 {
-    unsigned long length = ustrlen(needle);
-
-    if (length == 0)
-        return (char *)text;
-
-    for (; *text != '\0'; text++) {
-        unsigned long i = 0;
-
-        while (i < length && text[i] == needle[i])
-            i++;
-
-        if (i == length)
-            return (char *)text;
-    }
-
-    return 0;
+    return strstr(text, needle);
 }
 
 char *uitoa(long value, char *buffer)
 {
-    char digits[24];
-    char *start = buffer;
-    int count = 0;
-    unsigned long magnitude;
+    return itoa(value, buffer);
+}
 
-    if (value < 0) {
-        *buffer++ = '-';
-        magnitude = (unsigned long)(-value);
-    } else {
-        magnitude = (unsigned long)value;
-    }
+void *umemset(void *dst, int value, unsigned long length)
+{
+    return memset(dst, value, (size_t)length);
+}
 
-    do {
-        digits[count++] = (char)('0' + (magnitude % 10));
-        magnitude /= 10;
-    } while (magnitude > 0);
+void *umemcpy(void *dst, const void *src, unsigned long length)
+{
+    return memcpy(dst, src, (size_t)length);
+}
 
-    while (count > 0)
-        *buffer++ = digits[--count];
-
-    *buffer = '\0';
-    return start;
+int umemcmp(const void *left, const void *right, unsigned long length)
+{
+    return memcmp(left, right, (size_t)length);
 }
 
 long ureadline(char *buffer, unsigned long size)
 {
-    unsigned long used = 0;
-
-    if (buffer == 0 || size == 0)
+    if (buffer == NULL || size == 0)
         return -SYS_EINVAL;
 
+    unsigned long used = 0;
+
     while (used + 1 < size) {
-        long got = sys_read(buffer + used, 1);
+        int c = getchar();
 
-        if (got < 0)
-            return got;
+        if (c == EOF)
+            return -SYS_EIO;
 
-        if (got == 0) {
-            sys_yield();
-            continue;
-        }
-
-        char c = buffer[used++];
+        buffer[used++] = (char)c;
 
         if (c == '\n')
             break;
@@ -322,108 +286,3 @@ long ureadline(char *buffer, unsigned long size)
     buffer[used] = '\0';
     return (long)used;
 }
-
-const char *uerrstr(long error)
-{
-    if (error >= 0)
-        return "ok";
-
-    switch (-error) {
-    case SYS_EPERM:        return "operation not permitted";
-    case SYS_ENOENT:       return "no such file or directory";
-    case SYS_EIO:          return "I/O error";
-    case SYS_ENOEXEC:      return "not an executable";
-    case SYS_EBADF:        return "bad file descriptor";
-    case SYS_ECHILD:       return "no such child process";
-    case SYS_ENOMEM:       return "out of memory";
-    case SYS_EFAULT:       return "bad user pointer";
-    case SYS_EEXIST:       return "already exists";
-    case SYS_ENODEV:       return "volume not formatted";
-    case SYS_ENOTDIR:      return "not a directory";
-    case SYS_EISDIR:       return "is a directory";
-    case SYS_EINVAL:       return "invalid argument";
-    case SYS_EMFILE:       return "too many open files";
-    case SYS_EFBIG:        return "file too large";
-    case SYS_ENOSPC:       return "no space left";
-    case SYS_EROFS:        return "read-only file system";
-    case SYS_ERANGE:       return "out of range";
-    case SYS_ENAMETOOLONG: return "name too long";
-    case SYS_ENOSYS:       return "not implemented";
-    case SYS_ENOTEMPTY:    return "directory not empty";
-    case SYS_ENOTSUP:      return "not supported";
-    default:               return "unknown error";
-    }
-}
-
-/* Freestanding helpers: gcc may emit calls to these. */
-void *memset(void *dst, int value, unsigned long length)
-{
-    unsigned char *bytes = dst;
-
-    for (unsigned long i = 0; i < length; i++)
-        bytes[i] = (unsigned char)value;
-
-    return dst;
-}
-
-void *memcpy(void *dst, const void *src, unsigned long length)
-{
-    unsigned char *out = dst;
-    const unsigned char *in = src;
-
-    for (unsigned long i = 0; i < length; i++)
-        out[i] = in[i];
-
-    return dst;
-}
-
-void *memmove(void *dst, const void *src, unsigned long length)
-{
-    unsigned char *out = dst;
-    const unsigned char *in = src;
-
-    if (out < in) {
-        for (unsigned long i = 0; i < length; i++)
-            out[i] = in[i];
-    } else {
-        for (unsigned long i = length; i > 0; i--)
-            out[i - 1] = in[i - 1];
-    }
-
-    return dst;
-}
-
-#ifndef USER_ELF
-int main(void);
-#endif
-
-void *umemset(void *dst, int value, unsigned long length)
-{
-    return memset(dst, value, length);
-}
-
-void *umemcpy(void *dst, const void *src, unsigned long length)
-{
-    return memcpy(dst, src, length);
-}
-
-int umemcmp(const void *left, const void *right, unsigned long length)
-{
-    const unsigned char *a = left;
-    const unsigned char *b = right;
-
-    for (unsigned long i = 0; i < length; i++) {
-        if (a[i] != b[i])
-            return (int)a[i] - (int)b[i];
-    }
-
-    return 0;
-}
-
-#ifndef USER_ELF
-__attribute__((section(".text.start"), noreturn))
-void _start(void)
-{
-    sys_exit(main());
-}
-#endif

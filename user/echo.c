@@ -1,31 +1,32 @@
-/* ECHO: reads keyboard input through SYS_READ and echoes it. */
+/* ECHO: prints its arguments, or echoes one line from the console. */
 
-#include "runtime.h"
+#include <uapp.h>
 
-int main(void)
+int uapp_main(int argc, char **argv)
 {
-    char buffer[64];
+    if (argc > 1) {
+        for (int i = 1; i < argc; i++) {
+            if (i > 1)
+                putchar(' ');
 
-    uputs("ECHO: type a line, end with Enter\n");
-
-    unsigned long total = 0;
-
-    while (total < sizeof(buffer) - 1) {
-        long got = sys_read(buffer + total, 1);
-
-        if (got <= 0) {
-            sys_yield();               /* nothing yet: let others run */
-            continue;
+            fputs(argv[i], stdout);
         }
 
-        char c = buffer[total++];
-
-        uputc(c);
-
-        if (c == '\n')
-            break;
+        putchar('\n');
+        return 0;
     }
 
-    uputs("ECHO: done\n");
+    puts("ECHO: type a line, end with Enter");
+
+    char line[64];
+    long got = ugets(line, sizeof(line));
+
+    if (got < 0) {
+        printf("ECHO: read failed: %s\n", uerrstr(got));
+        return 1;
+    }
+
+    printf("%s\n", line);
+    puts("ECHO: done");
     return 0;
 }

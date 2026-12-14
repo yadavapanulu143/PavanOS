@@ -1,0 +1,39 @@
+#ifndef PAVANOS_USYS_H
+#define PAVANOS_USYS_H
+
+/*
+ * Raw int 0x80 wrappers.
+ *
+ * This is the lowest layer of the user-space library: one function per system
+ * call, no policy. Every wrapper returns the kernel value unchanged, so a
+ * negative result is a negated SYS_* error code (see <user_abi.h>). The
+ * higher layers (stdio, file, process) turn those into API-specific results.
+ */
+
+#include <user_abi.h>
+
+long sys_write(const char *buffer, unsigned long length);
+long sys_read(char *buffer, unsigned long length);
+long sys_yield(void);
+long sys_sleep(unsigned long milliseconds);
+long sys_getpid(void);
+long sys_getppid(void);
+void sys_exit(int status) __attribute__((noreturn));
+
+long sys_spawn(const char *program, const char *const *argv, long argc);
+long sys_waitpid(long pid, int *status, long flags);
+
+long sys_open(const char *path, long flags);
+long sys_close(long fd);
+long sys_fread(long fd, void *buffer, unsigned long length);
+long sys_fwrite(long fd, const void *buffer, unsigned long length);
+long sys_create(const char *path);
+long sys_delete(const char *path);
+long sys_stat(const char *path, struct user_stat *status);
+long sys_mkdir(const char *path);
+long sys_rmdir(const char *path);
+long sys_opendir(const char *path);
+long sys_readdir(long dirfd, struct user_dirent *entry);
+long sys_closedir(long dirfd);
+
+#endif
