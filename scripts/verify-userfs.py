@@ -211,7 +211,7 @@ def main() -> int:
         row = userinfo_row(chunk, "FHOLD")
 
         check("FHOLD is listed with one open descriptor",
-              fhold_pid is not None and row and row[-1] == "1",
+              fhold_pid is not None and row and row[-2] == "1",
               " ".join(row))
 
         held = wait_for(session, "FHOLD exited with status 0", timeout=20,

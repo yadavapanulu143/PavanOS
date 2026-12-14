@@ -7,7 +7,7 @@ CMD-style shell, text mode only (VGA + COM1). No GUI, no third-party kernel code
 
 ```bash
 make iso            # build/kernel.elf + build/pavanos.iso (GRUB El Torito)
-make test           # host unit tests + every QEMU verification (slow, ~10 min)
+make test           # host unit tests + every QEMU verification (slow, ~12 min)
 make test-host      # host unit tests only (fast)
 make verify         # boot banner (VGA + serial)
 make verify-keyboard
@@ -21,6 +21,7 @@ make verify-userfs  # ring 3 file I/O over a persistent PavanFS image
 make verify-elf     # ELF64 loader: RUN/EXEC, argv, malformed images, leaks
 make verify-process # parent/child: SPAWN, WAIT, orphans, zombies, leaks
 make verify-libc    # user library: strings, formatting, files, spawn, reboot
+make verify-heap    # user heap: malloc/calloc/realloc, fragmentation, KILL
 make verify-faults  # fault injection (#BP, #PF) must panic and halt
 make run-disk       # interactive boot with a disk image
 make run-usb        # interactive boot with a USB stick (qemu-xhci)
@@ -79,9 +80,11 @@ user/            user.ld, elf.ld, elf_start.S, runtime.c/h (syscall wrappers
                  scripts/mkuser.py and linked in as user_images.c and
                  elf_images.c)
 user/include/    public library headers: usys.h, ustring.h, umemory.h,
-                 ustdio.h, ustdlib.h, ufile.h, uprocess.h, ustart.h, uapp.h
+                 ustdio.h, ustdlib.h, uheap.h, ufile.h, uprocess.h,
+                 ustart.h, uapp.h
 user/lib/        string, memory, format (printf core), stdio (console),
-                 stdlib (conversions, uerrstr, abort), file (streams,
+                 stdlib (conversions, uerrstr, abort), heap (malloc/free
+                 wrappers), uheap (boundary-tag allocator), file (streams,
                  directories), process (spawn/wait wrappers) and start
                  (shared entry/exit shim)
 tests/host/      one test binary per kernel/lib, kernel/fs or user/lib module
@@ -156,6 +159,23 @@ scripts/         qemu_harness.py, mkuser.py (PEXE/ELF tables and malformed
   stays unmapped, and `user_setup()`/`user_setup_elf()` are the only places
   that build a ring 3 frame (`cs 0x23`, `ss 0x1b`, `rflags 0x202`,
   `RSP % 16 == 8`).
+- User heap: `SYS_HEAP_GROW` is the only way a process gains memory. It maps
+  zeroed anonymous pages at `USER_HEAP_BASE + heap_pages * PAGE_SIZE`, never a
+  caller-chosen address, caps at `USER_HEAP_MAX_PAGES` (16 MiB), and rolls
+  every page back on failure. `proc->heap_pages` is the accounting source;
+  `uspace_destroy()` frees the pages with the rest of PML4[1], so an exit, a
+  fault, KILL or a reaped zombie returns them to the PMM.
+- `user/lib/uheap.c` is a first-fit boundary-tag allocator. Headers are 64
+  bytes, payloads are 16-byte aligned, `free()` coalesces both neighbours,
+  and `realloc()` grows in place only into the following free block. A failed
+  grow must leave the original block intact. `uheap_check()` must pass after
+  every demo phase.
+- The allocator ignores invalid and double frees (it only bumps counters) and
+  refuses zero-size `malloc`, `calloc` overflow and `realloc(ptr, 0)`; keep
+  those contracts when changing the API. `malloc` lives in `user/lib/heap.c`
+  over one static `struct uheap`; do not add a second global allocator or a
+  hosted libc dependency. The heap never shrinks, so a process keeps its peak
+  mapping until exit.
 - ELF loading accepts static `ET_EXEC` x86-64 little-endian images only.
   Reject `PT_INTERP`, `PT_DYNAMIC` and `PT_TLS`, W+X segments, unreadable
   segments, page-misaligned/congruence errors, overlapping `PT_LOAD` ranges
@@ -207,8 +227,9 @@ scripts/         qemu_harness.py, mkuser.py (PEXE/ELF tables and malformed
 - A new library module needs a `tests/host/test_u*.c` built with
   `USER_TEST_CFLAGS` (it compiles the real `user/lib` source) and listed in
   `HOST_TESTS`. A new demo program goes in `USER_PROGS` (PEXE, no argv) or
-  `ELF_PROGS` (ELF64, receives argv) and gets a check in
-  `scripts/verify-libc.py`.
+  `ELF_PROGS` (ELF64, receives argv) and gets a check in the matching
+  `scripts/verify-*.py` (`verify-libc.py` for the library, `verify-heap.py`
+  for the allocator).
 
 ## Conventions
 

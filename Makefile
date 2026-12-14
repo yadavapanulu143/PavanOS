@@ -61,7 +61,9 @@ USER_CFLAGS := -m64 -std=gnu11 -O2 -g -ffreestanding -fno-pie -fno-pic \
 USER_PROGS  := hello getpid yield sleeper exiter faulter privtest kwrite \
 	isolate spin fcreate fread fappend fdir fstat fremove ferrors \
 	fmulti fhold childsleep childfail spawntest waittest multichild \
-	orphantest reaptest
+	orphantest reaptest \
+	malloctest calloctest realloctest heapstress heapfrag heapfail \
+	heapchild heapchurn
 USER_IMAGES := $(patsubst %,$(USER_BUILD)/%.pex,$(USER_PROGS))
 USER_GEN    := $(BUILD)/user_images.c
 
@@ -103,7 +105,8 @@ TEST_BIN    := $(BUILD)/tests
 	usb-image verify-usb-image run-usb-image \
 	fault-iso verify-faults usb run-usb \
 	test test-host test-qemu disk disk-fresh run-disk clean
-.PHONY: verify-user verify-userfs verify-elf verify-process verify-libc
+.PHONY: verify-user verify-userfs verify-elf verify-process verify-libc \
+        verify-heap
 
 all: kernel
 
@@ -278,8 +281,10 @@ run: $(ISO)
 	$(QEMU) -cdrom $(ISO) $(QEMU_COMMON) -display curses -serial mon:stdio
 
 # Bootable USB image for Rufus or dd (BIOS + UEFI, live mode).
-usb-image: $(KERNEL_ELF) boot/grub-usb.cfg
-	python3 scripts/mkimage.py $(KERNEL_ELF) $(USB_IMAGE)
+$(USB_IMAGE): $(KERNEL_ELF) boot/grub-usb.cfg
+	python3 scripts/mkimage.py $(KERNEL_ELF) $@
+
+usb-image: $(USB_IMAGE)
 
 verify-usb-image: $(USB_IMAGE)
 	python3 scripts/verify-usb-image.py $(USB_IMAGE)
@@ -391,7 +396,8 @@ HOST_TESTS := $(TEST_BIN)/test_kb_translate $(TEST_BIN)/test_char_queue \
 	$(TEST_BIN)/test_uptr $(TEST_BIN)/test_user_image \
 	$(TEST_BIN)/test_fdtable $(TEST_BIN)/test_elf \
 	$(TEST_BIN)/test_ustring $(TEST_BIN)/test_umemory \
-	$(TEST_BIN)/test_uformat $(TEST_BIN)/test_ustdlib
+	$(TEST_BIN)/test_uformat $(TEST_BIN)/test_ustdlib \
+	$(TEST_BIN)/test_uheap
 
 test-host: $(HOST_TESTS)
 	@for test in $(HOST_TESTS); do echo "== $$test"; $$test || exit 1; done
@@ -496,6 +502,11 @@ $(TEST_BIN)/test_ustdlib: tests/host/test_ustdlib.c $(USER_DIR)/lib/stdlib.c
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(USER_TEST_CFLAGS) $^ -o $@
 
+$(TEST_BIN)/test_uheap: tests/host/test_uheap.c $(USER_DIR)/lib/uheap.c \
+	$(USER_DIR)/lib/memory.c
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(USER_TEST_CFLAGS) $^ -o $@
+
 $(TEST_BIN)/test_pit: tests/host/test_pit.c
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
@@ -516,6 +527,9 @@ verify-elf: $(ISO) $(ELF_TEST_IMG)
 verify-libc: $(ISO) $(LIBC_TEST_IMG)
 	python3 scripts/verify-libc.py $(ISO) $(LIBC_TEST_IMG)
 
+verify-heap: $(ISO)
+	python3 scripts/verify-heap.py $(ISO)
+
 # Parent/child processes: SPAWN, WAIT, orphans and reaping.
 verify-process: $(ISO) $(PROCESS_TEST_IMG)
 	python3 scripts/verify-process.py $(ISO) $(PROCESS_TEST_IMG)
@@ -533,6 +547,7 @@ test-qemu: $(ISO) $(ELF_TEST_IMG) $(PROCESS_TEST_IMG) $(LIBC_TEST_IMG)
 	python3 scripts/verify-elf.py $(ISO) $(ELF_TEST_IMG)
 	python3 scripts/verify-process.py $(ISO) $(PROCESS_TEST_IMG)
 	python3 scripts/verify-libc.py $(ISO) $(LIBC_TEST_IMG)
+	python3 scripts/verify-heap.py $(ISO)
 	$(MAKE) fault-iso
 	python3 scripts/verify-faults.py $(BUILD)/fault/pavanos.iso $(BUILD)/fault-pf/pavanos.iso
 

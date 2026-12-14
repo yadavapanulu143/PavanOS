@@ -69,6 +69,43 @@ static uint64_t sys_read(struct process *process, struct interrupt_frame *frame)
     return sys_return(frame, (int64_t)copied);
 }
 
+/* SYS_HEAP_GROW: map `pages` more 4 KiB pages at the top of the caller's heap
+ * window and return the new total.  The kernel chooses the address; the user
+ * never supplies one, so a process cannot ask for an arbitrary mapping. */
+static uint64_t sys_heap_grow(struct process *process,
+                              struct interrupt_frame *frame)
+{
+    uint64_t pages = frame->rdi;
+    struct uspace *space = (struct uspace *)process->space;
+
+    if (space == NULL)
+        return sys_return(frame, -SYS_EINVAL);
+
+    if (pages == 0)
+        return sys_return(frame, -SYS_EINVAL);
+
+    uint64_t current = process->heap_pages;
+
+    if (current > USPACE_HEAP_MAX_PAGES)
+        return sys_return(frame, -SYS_EINVAL);
+
+    if (pages > (uint64_t)USPACE_HEAP_MAX_PAGES - current)
+        return sys_return(frame, -SYS_ENOMEM);
+
+    uint64_t virt = USPACE_HEAP_BASE + current * USPACE_HEAP_PAGE_SIZE;
+    int rc = uspace_alloc_pages(space, virt, pages, USPACE_WRITE | USPACE_NX);
+
+    if (rc == USPACE_ENOMEM)
+        return sys_return(frame, -SYS_ENOMEM);
+
+    if (rc != USPACE_OK)
+        return sys_return(frame, -SYS_EINVAL);
+
+    process->heap_pages = current + pages;
+    process->user_pages = space->user_pages;
+    return sys_return(frame, (int64_t)process->heap_pages);
+}
+
 static uint64_t sys_sleep(struct interrupt_frame *frame)
 {
     uint64_t milliseconds = frame->rdi;
@@ -188,6 +225,9 @@ uint64_t syscall_dispatch(struct interrupt_frame *frame)
 
     case SYS_WAIT:
         return sys_wait(process, frame);
+
+    case SYS_HEAP_GROW:
+        return sys_heap_grow(process, frame);
 
     case SYS_YIELD:
         frame->rax = 0;

@@ -436,6 +436,7 @@ int user_setup(struct process *process, const struct user_image *image,
     process->user_image_size = image->size;
     process->user_stack_top = USPACE_STACK_TOP;
     process->user_pages = space->user_pages;
+    process->heap_pages = 0;
     process->parent_pid = thread_current() != NULL ? thread_current()->pid
                                                    : PROC_PID_KERNEL;
 
@@ -510,6 +511,7 @@ int user_setup_elf(struct process *process, const void *image, uint64_t size,
     process->user_image_size = size;
     process->user_stack_top = USPACE_STACK_TOP;
     process->user_pages = space->user_pages;
+    process->heap_pages = 0;
     process->parent_pid = thread_current() != NULL ? thread_current()->pid
                                                    : PROC_PID_KERNEL;
     process->rsp = build_frame(process, plan.entry, entry_rsp);
@@ -525,6 +527,7 @@ void user_release(struct process *process)
     process->space = NULL;
     process->pml4_phys = 0;
     process->user_pages = 0;
+    process->heap_pages = 0;
 }
 
 bool user_store_u32(const struct process *process, uint64_t uptr, uint32_t value)

@@ -63,9 +63,25 @@ struct user_dirent {
 #define SYS_SPAWN     20  /* rdi=name/path rsi=argv rdx=argc -> child pid */
 #define SYS_WAIT      21  /* rdi=pid rsi=status* rdx=flags -> pid / 0     */
 #define SYS_GETPPID   22  /* -> parent pid, 0 when orphaned               */
+#define SYS_HEAP_GROW 23  /* rdi=pages -> new heap size in pages          */
 
 #define SYS_FS_LAST   SYS_RMDIR      /* last file system call             */
-#define SYS_MAX_NUMBER SYS_GETPPID   /* highest defined call              */
+#define SYS_MAX_NUMBER SYS_HEAP_GROW /* highest defined call              */
+
+/*
+ * Per-process user heap.
+ *
+ * The heap is a fixed window inside PML4[1], above the program image, the
+ * private data page and the stack.  It starts empty and grows upward in 4 KiB
+ * pages; SYS_HEAP_GROW maps the next pages into the calling process only and
+ * returns the new total.  Nothing else can be mapped at these addresses, so
+ * the user allocator can treat [USER_HEAP_BASE, base + total * page) as one
+ * contiguous arena.
+ */
+#define USER_HEAP_BASE      0x0000008000400000ull
+#define USER_HEAP_PAGE_SIZE 4096ull
+#define USER_HEAP_MAX_PAGES 4096u                 /* 16 MiB per process */
+#define USER_HEAP_MAX_SIZE  (USER_HEAP_MAX_PAGES * USER_HEAP_PAGE_SIZE)
 
 /* SYS_WAIT arguments. */
 #define USER_WAIT_ANY (-1)   /* wait for any child                        */

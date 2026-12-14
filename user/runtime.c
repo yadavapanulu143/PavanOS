@@ -66,6 +66,11 @@ long sys_waitpid(long pid, int *status, long flags)
     return syscall3(SYS_WAIT, pid, (long)status, flags);
 }
 
+long sys_heap_grow(unsigned long pages)
+{
+    return syscall3(SYS_HEAP_GROW, (long)pages, 0, 0);
+}
+
 long sys_open(const char *path, long flags)
 {
     return syscall3(SYS_OPEN, (long)path, flags, 0);

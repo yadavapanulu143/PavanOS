@@ -23,6 +23,10 @@ void sys_exit(int status) __attribute__((noreturn));
 long sys_spawn(const char *program, const char *const *argv, long argc);
 long sys_waitpid(long pid, int *status, long flags);
 
+/* Grow the caller's heap by `pages` 4 KiB pages. Returns the new total, or a
+ * negative SYS_* code (the kernel picks the address). */
+long sys_heap_grow(unsigned long pages);
+
 long sys_open(const char *path, long flags);
 long sys_close(long fd);
 long sys_fread(long fd, void *buffer, unsigned long length);

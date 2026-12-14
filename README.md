@@ -4,8 +4,8 @@ An independent x86-64 operating system with its own kernel, its own persistent
 file system and a Windows CMD-style command shell. No GUI: the system is
 text-only, using VGA text mode and a serial console for output.
 
-**Current milestone (13): user-space standard library and application
-development environment.** GRUB loads the kernel through Multiboot 1 on BIOS and Multiboot 2
+**Current milestone (14): user heap and dynamic memory allocation.**
+GRUB loads the kernel through Multiboot 1 on BIOS and Multiboot 2
 on UEFI, the boot stub switches to 64-bit long mode with a 4 GiB identity map
 and a direct map, the kernel installs its own IDT, remaps the PIC, services the
 PS/2 keyboard on IRQ1 and the PIT on IRQ0, builds a physical page allocator
@@ -34,6 +34,12 @@ cleanly. Milestone 13 adds a freestanding user-space standard library
 wrappers), a shared startup shim that accepts `uapp_main(argc, argv)` next to
 the legacy entry points, and ten demonstration applications built from that
 library; `make verify-libc` runs them over a PavanFS image and across a reboot.
+Milestone 14 gives every ring 3 process a private heap: `SYS_HEAP_GROW` maps
+pages into a fixed window in `PML4[1]`, and a freestanding boundary-tag
+allocator in the user library implements `malloc`, `free`, `calloc`, `realloc`
+and `aligned_alloc` on top of it. The seven `HEAP` demos exercise allocation,
+zeroing, resizing, fragmentation, coalescing, exhaustion and parent/child
+cleanup; `make verify-heap` checks them plus `KILL` and repeated-run reclamation.
 The ATA disk and PavanFS from milestone 4, the xHCI driver and USB mass storage
 from milestone 7, the hybrid USB image from milestone 8 and the shell still run
 on top of it.
@@ -49,7 +55,7 @@ Memory: 255 MiB usable, 65407 pages of 4 KiB, 65053 free
 Paging: 4 KiB pages, 4 windows, NX enabled
 Heap: 68 KiB mapped, 68 KiB free
 Tasks: round-robin, 100 Hz timer, 3 tick slice
-User mode: ring 3, int 0x80, 62 user programs (26 PEXE, 36 ELF64), per-process page tables
+User mode: ring 3, int 0x80, 70 user programs (34 PEXE, 36 ELF64), per-process page tables
 Disk: ATA PIO QEMU HARDDISK, 32768 sectors (16384 KiB)
 Filesystem: PavanFS, 16370 KiB free of 16371 KiB
 C:\>
@@ -621,7 +627,7 @@ kernel.
 | `USB [rescan]` | Lists the xHCI controller, the attached devices and the volumes |
 | `USBINFO <n>` | Shows one device: descriptors, endpoints, storage statistics, controller registers |
 | `MOUNT [n]` | Lists the volumes, or mounts volume `n` as drive `C:` |
-| `VER` | Prints `PavanOS [Version 0.13.0]` |
+| `VER` | Prints `PavanOS [Version 0.14.0]` |
 | `EXIT` | Leaves the interpreter and idles the kernel |
 
 Error messages follow CMD: `The system cannot find the file specified.`,
@@ -646,6 +652,7 @@ make verify-user      # ring 3: RUN, syscalls, fault isolation, address spaces, 
 make verify-elf       # ELF64 loader: RUN/EXEC, argv, malformed images, leaks
 make verify-process   # parent/child: SPAWN, WAIT, orphans, zombies, leaks
 make verify-libc      # user library: strings, formatting, files, spawn, reboot
+make verify-heap      # user heap: malloc/calloc/realloc, fragmentation, KILL, leaks
 make verify-usb       # xHCI + USB stick: enumeration, FORMAT, files, reboot, MOUNT
 make verify-faults    # fault-injection builds must report and halt, not reboot
 make usb-image        # build/pavanos-usb.img: hybrid MBR, GRUB BIOS + UEFI, FAT32
@@ -656,7 +663,7 @@ Writing the image to a stick and booting it: see **Live USB boot** below.
 
 | Target | Coverage |
 |---|---|
-| `test-host` | 18408 checks: keyboard translation, ring buffer, tokenizer (including `>`/`>>`), path resolution, memfs, block layer bounds/errors/partition slices/read-only devices, volume discovery and the Live USB read-only policy (ATA vs USB by bus provenance, MOUNT/FORMAT/direct-write refusal, byte-identical internal disk), PavanFS format/mount/file/dir/rename/move/disk-full/inode-exhaustion/corruption/persistence, memory map parsing (unsorted, padded, truncated, corrupt, >4 GiB, fallback), bitmap allocation (first fit, alignment, exhaustion, double free, largest run), virtual range allocation (coalescing, 2000-step randomised alloc/free), the heap (coalescing, growth, exhaustion, alignment, corruption detection, 4000-step randomised alloc/free), the process table (pid allocation and wraparound, every legal and illegal state transition, slot reuse, name rules, table exhaustion), the scheduler (FIFO queue, three-thread round robin with the fairness bound, slice accounting, sleepers waking on the right tick, blocking, killing queued and running tasks, zombie dedup, preemption lock) the PIT divisor arithmetic, PCI configuration addressing/BAR decoding, and USB descriptor parsing plus the mass storage CBW/CSW/SCSI command set, the user-space string/memory/formatter/conversion library (NULL handling, bounds, overlap, width/precision, truncation, tokenizer reentrancy) |
+| `test-host` | 18805 checks: keyboard translation, ring buffer, tokenizer (including `>`/`>>`), path resolution, memfs, block layer bounds/errors/partition slices/read-only devices, volume discovery and the Live USB read-only policy (ATA vs USB by bus provenance, MOUNT/FORMAT/direct-write refusal, byte-identical internal disk), PavanFS format/mount/file/dir/rename/move/disk-full/inode-exhaustion/corruption/persistence, memory map parsing (unsorted, padded, truncated, corrupt, >4 GiB, fallback), bitmap allocation (first fit, alignment, exhaustion, double free, largest run), virtual range allocation (coalescing, 2000-step randomised alloc/free), the heap (coalescing, growth, exhaustion, alignment, corruption detection, 4000-step randomised alloc/free), the process table (pid allocation and wraparound, every legal and illegal state transition, slot reuse, name rules, table exhaustion), the scheduler (FIFO queue, three-thread round robin with the fairness bound, slice accounting, sleepers waking on the right tick, blocking, killing queued and running tasks, zombie dedup, preemption lock) the PIT divisor arithmetic, PCI configuration addressing/BAR decoding, and USB descriptor parsing plus the mass storage CBW/CSW/SCSI command set, the user-space string/memory/formatter/conversion library (NULL handling, bounds, overlap, width/precision, truncation, tokenizer reentrancy), and the user heap allocator (splitting, coalescing, alignment, growth failure, invalid and double free, overflow, fragmentation) |
 | `verify` | Serial banner, VGA text buffer via `pmemsave`, screen dump, PS/2 controller |
 | `verify-keyboard` | QEMU `sendkey` scancodes replayed from the COM1 echo |
 | `verify-shell` | 31 checks against the in-memory backend: prompt, help, all commands, quoting, errors, `CLS` verified in the VGA buffer, `EXIT` |
@@ -666,7 +673,8 @@ Writing the image to a stick and booting it: see **Live USB boot** below.
 | `verify-user` | 37 checks: the boot line, `USERINFO` before and after a run, `RUN` listing and rejection, `SYS_WRITE`/`GETPID`/`YIELD`/`SLEEP`/`EXIT` from ring 3, page fault and `#GP` containment, `SYS_READ` from the keyboard, two live processes with distinct CR3 values, `TASKLIST` task types, `KILL`, and page counts that stay flat across repeated runs, faults and kills |
 | `verify-elf` | 22 checks: boot counts, `RUN` listing, ELF64 `argc`/`argv`, exit status, PavanFS I/O from ELF, a ring 3 fault, all nineteen malformed ELF fixtures, file-backed `EXEC` for ELF and PEXE, missing/directory errors, and flat page counts across repeated runs |
 | `verify-process` | 42 checks: boot counts, `SPAWN`/`WAIT`/`GETPPID`, the parent PID in `TASKLIST`, `WNOHANG`/blocking/wait-any, `ECHILD` and `EINVAL`, an ELF64 child with `argv`, three concurrent children, process-table exhaustion with every zombie reclaimed, an orphan that keeps running, file-backed `SPAWN` of PEXE and ELF, bad/missing programs, `KILL` of a blocked parent, and flat page counts |
-| `verify-libc` | 28 checks over two boots of one PavanFS image: boot counts (26 PEXE, 36 ELF64), the ten demo programs, `STRINGTEST`/`MEMTEST`/`FORMATTEST`, `ECHO` argv including a quoted argument, `CAT` content and errno text, `COUNT` line/word/byte counts, `COPY` plus `TYPE`/`DIRLIST` verification, `FILETEST`, `SPAWNDEMO` with PEXE and ELF64 children, usage exit statuses, flat page counts across three runs, `CHKDSK`, and reboot persistence |
+| `verify-libc` | 28 checks over two boots of one PavanFS image: boot counts (34 PEXE, 36 ELF64), the ten demo programs, `STRINGTEST`/`MEMTEST`/`FORMATTEST`, `ECHO` argv including a quoted argument, `CAT` content and errno text, `COUNT` line/word/byte counts, `COPY` plus `TYPE`/`DIRLIST` verification, `FILETEST`, `SPAWNDEMO` with PEXE and ELF64 children, usage exit statuses, flat page counts across three runs, `CHKDSK`, and reboot persistence |
+| `verify-heap` | 39 checks: boot counts, `RUN` listing, all seven `HEAP` demos, `HEAPCHILD` with four waited children plus one orphan, two concurrent `HEAPSTRESS` instances, live heap pages in `USERINFO`, `KILL` of an allocation loop, three repeated runs with flat page counts, and the existing PEXE/ELF64 demos |
 | `verify-userfs` | 27 checks over two boots of one PavanFS image: `FORMAT`, `FCREATE`, `FREAD`, `FAPPEND`, `FDIR`, `FSTAT`, `FREMOVE`, `FERRORS`, two concurrent `FMULTI` processes, `FHOLD` exiting with an open descriptor, `DEL` invalidating another process's handle, repeated runs leaving pages and blocks unchanged, `CHKDSK`, and reboot persistence |
 | `verify-usb` | 38 checks over four boots: xHCI detection, device enumeration, `USB`/`USBINFO` output, `FORMAT` on a stick, `PAVANFS1` superblock on the image, file create/read/copy, `CHKDSK`, reboot persistence, read-only session leaves the image byte-identical, `MOUNT` switching between the ATA disk and the stick, a controller with no device attached, and live mode keeping the internal ATA disk read-only while the stick owns `C:` |
 | `verify-faults` | `#BP` and `#PF` dumps with `CR2`, halting instead of rebooting |
@@ -722,24 +730,29 @@ kernel/
 user/           user.ld, elf.ld, elf_start.S, runtime.h, runtime.c and the
                 ring 3 programs (PEXE and ELF64 builds), including the
                 process demos CHILDSLEEP, CHILDFAIL, SPAWNTEST, WAITTEST,
-                MULTICHILD, ORPHANTEST and REAPTEST
+                MULTICHILD, ORPHANTEST, REAPTEST and the heap demos
+                MALLOCTEST, CALLOCTEST, REALLOCTEST, HEAPSTRESS, HEAPFRAG,
+                HEAPFAIL and HEAPCHILD
   include/      public library headers: usys.h, ustring.h, umemory.h,
-                ustdio.h, ustdlib.h, ufile.h, uprocess.h, ustart.h, uapp.h
-  lib/          string.c, memory.c, format.c, stdio.c, stdlib.c, file.c,
+                ustdio.h, ustdlib.h, uheap.h, ufile.h, uprocess.h,
+                ustart.h, uapp.h
+  lib/          string.c, memory.c, format.c, stdio.c, stdlib.c, heap.c
+                (malloc API), uheap.c (boundary-tag allocator), file.c,
                 process.c, start.c (shared startup and exit shim)
 tests/host/     test_kb_translate, test_char_queue, test_shell_parse,
                 test_path, test_memfs, test_block, test_pfs, test_memmap,
                 test_physmap, test_vrange, test_heap, test_proc, test_sched,
                 test_pit, test_pci, test_usb, test_uptr, test_user_image,
                 test_elf, test_ustring, test_umemory, test_uformat,
-                test_ustdlib
+                test_ustdlib, test_uheap
 tests/data/     sample.txt, the file the library demos read and copy
 scripts/        qemu_harness.py, mkuser.py (PEXE and ELF tables, malformed
                 fixtures), mkfs_pfs.py (formatted images with files),
                 verify-boot.py, verify-keyboard.py, verify-shell.py,
                 verify-disk.py, verify-memory.py, verify-sched.py,
                 verify-usb.py, verify-user.py, verify-elf.py,
-                verify-process.py, verify-libc.py, verify-faults.py
+                verify-process.py, verify-libc.py, verify-heap.py,
+                verify-faults.py
 ```
 
 ## Boot flow
@@ -1197,7 +1210,8 @@ then calls `SYS_EXIT`; `abort()` skips them and exits 134.
 | `<ustring.h>` | `strlen`, `strnlen`, `strcmp`, `strncmp`, `strcasecmp`, `strncasecmp`, `strcpy`, `strncpy`, `strcat`, `strncat`, `strchr`, `strrchr`, `strstr`, `strtok_r` |
 | `<umemory.h>` | `memcpy`, `memmove`, `memset`, `memcmp`, `memchr` |
 | `<ustdio.h>` | `putchar`, `puts`, `printf`, `snprintf`, `vsnprintf`, `uvformat`, `getchar`, `ugets` |
-| `<ustdlib.h>` | `atoi`, `strtol`, `strtoul`, `itoa`, `utoa`, `abs`, `uerrstr`, `abort` |
+| `<ustdlib.h>` | `atoi`, `strtol`, `strtoul`, `itoa`, `utoa`, `abs`, `uerrstr`, `abort`, `malloc`, `free`, `calloc`, `realloc`, `aligned_alloc` |
+| `<uheap.h>` | `struct uheap`, `uheap_init`, `uheap_alloc`, `uheap_calloc`, `uheap_realloc`, `uheap_aligned_alloc`, `uheap_free`, `uheap_check` and the raw grow callback |
 | `<ufile.h>` | `FILE`, `fopen`, `fclose`, `fread`, `fwrite`, `fgetc`, `fputc`, `fgets`, `fputs`, `feof`, `ferror`, `clearerr`, `ftell`, `fflush`, `remove`, `mkdir`, `ustat`, `ufile_errno`, `opendir`, `readdir`, `closedir` |
 | `<uprocess.h>` | `ugetpid`, `ugetppid`, `uspawn`, `uwaitpid`, `uwait`, `usleep_ms`, `uyield`, `UWAIT_NOHANG` |
 | `<ustart.h>` | `uapp_main`, `uatexit`, `uexit` |
@@ -1254,12 +1268,131 @@ The library does not pretend the kernel has features it lacks:
 - no truncate: `fopen("w")` deletes the file first, which also invalidates
   other processes' handles to it (documented VFS behaviour). A future
   `SYS_TRUNCATE` would make the overwrite atomic;
-- no `malloc`: there is no `brk`/`mmap` call for ring 3, so streams come from
-  fixed pools. A `SYS_MMAP` window in `PML4[1]` is the natural next step;
+- streams and directory handles still come from fixed pools (8 `FILE`, 4
+  `UDIR` per process) even though milestone 14 adds a heap; making them
+  heap-backed is possible but not required by the ABI;
 - no stdio buffering and no `FILE` locking: a process owns its streams, and
   the console is shared through the kernel's single-reader rule;
 - PEXE images receive `argc = 0, argv = NULL` because the flat format has no
   initial stack; build ELF64 when arguments matter.
+
+## User heap and dynamic memory
+
+Milestone 14 gives every ring 3 process a private heap. The kernel exposes one
+narrow call, `SYS_HEAP_GROW`, and the user library implements the C allocation
+API on top of it.
+
+### Address layout
+
+The heap lives in `PML4[1]`, above the image and stack, in a window that no
+segment may claim:
+
+| Region | Base | Size |
+|---|---|---|
+| text (RX) | `0x0000008000000000` | up to 1 MiB |
+| data (RW/NX) | `0x0000008000100000` | one page |
+| stack (RW/NX) | `0x0000008000200000` | 4 pages, guard page below |
+| **user heap** | **`0x0000008000400000`** | up to `USER_HEAP_MAX_SIZE` (16 MiB) |
+
+`USER_HEAP_BASE` and `USER_HEAP_MAX_SIZE` live in
+`kernel/include/user_abi.h` and are visible to both sides. The heap starts
+empty: the first `malloc` asks the kernel for pages. Pages are always mapped
+RW, NX and user-accessible, and only into the caller's page tables. There is no
+way to ask for a fixed virtual or physical address, so a process cannot map
+over its own text, the kernel or another process's memory.
+
+### Kernel interface
+
+`SYS_HEAP_GROW` (`rax = 21`, `rdi = pages`) appends `pages` 4 KiB pages to the
+calling process's heap and returns the new total page count. The kernel:
+
+- rejects `pages == 0`, `pages > USER_HEAP_MAX_PAGES` and any request that
+  would pass `USER_HEAP_MAX_SIZE`;
+- allocates zeroed pages with `pmm_alloc_pages()`;
+- maps them with `uspace_map_page()` at `USER_HEAP_BASE + heap_pages * 4096`;
+- rolls the whole call back on a mapping failure and returns `-ENOMEM`;
+- updates `proc->heap_pages` only after every page is mapped.
+
+`USERINFO` prints the live heap page count, and `uspace_destroy()` frees the
+pages together with the rest of the address space, so an exit, a fault, `KILL`
+or a reaped zombie returns them to the PMM.
+
+### Allocator
+
+`user/lib/uheap.c` is a first-fit boundary-tag allocator; `user/lib/heap.c`
+wraps one static instance in `malloc`/`free`/`calloc`/`realloc`/
+`aligned_alloc`. Each block starts with a 64-byte header holding its total
+size, the previous block's size, the requested size, a magic value, the state
+and free-list links.
+
+- alignment is 16 bytes, the maximum fundamental alignment on x86-64;
+- `free()` merges with the previous and next block, so a fully released heap
+  collapses back to one block;
+- `calloc()` checks `count * size` for overflow and zeroes the result;
+- `realloc()` grows in place into the next free block when possible, shrinks
+  in place, and otherwise allocates a new block and copies `min(old, new)`
+  bytes. A failed `realloc` leaves the original block untouched;
+- `aligned_alloc()` accepts a power-of-two alignment and stores a small prefix
+  before the returned pointer so `free()` can find the real block;
+- `malloc(0)` returns `NULL`; `realloc(ptr, 0)` frees and returns `NULL`;
+  `free(NULL)` is a no-op;
+- a pointer that is not a live allocation (outside the heap, inside a block or
+  already free) is counted in `invalid_frees`/`double_frees` and ignored
+  instead of corrupting the free list;
+- when no free block fits, the allocator asks for at least
+  `UHEAP_MIN_GROW_PAGES` (8) pages, rounded up to the request, and grows in
+  32 KiB steps up to 16 MiB.
+
+`uheap_check()` walks the whole arena and the free list; the host test uses it
+after every phase.
+
+### API
+
+```c
+#include <ustdlib.h>
+
+void *malloc(size_t size);
+void free(void *ptr);
+void *calloc(size_t count, size_t size);
+void *realloc(void *ptr, size_t size);
+void *aligned_alloc(size_t alignment, size_t size);
+```
+
+`<uheap.h>` exposes the same operations on an explicit `struct uheap`, plus
+`uheap_check()`, `uheap_used()`, `uheap_committed()`, `uheap_peak()` and
+`uheap_contains()`. Applications normally use the standard names.
+
+### Demonstration programs
+
+| Program | What it shows |
+|---|---|
+| `MALLOCTEST` | zero-size refusal, alignment, non-overlap, out-of-order free, 100-block batch, `aligned_alloc` |
+| `CALLOCTEST` | zeroing, recycled-block zeroing, overflow refusal |
+| `REALLOCTEST` | grow, shrink, prefix preservation, `realloc(NULL, n)`, `realloc(ptr, 0)`, failed realloc |
+| `HEAPSTRESS` | six rounds of 128 allocations, pattern checks, reallocation and release |
+| `HEAPFRAG` | hole reuse, survivor integrity, coalescing into one large block, split |
+| `HEAPFAIL` | overflow sizes, heap exhaustion, recovery, failed realloc |
+| `HEAPCHILD` | parent heap across four children, plus one orphan left running |
+
+`HEAPCHURN` is a test fixture: it allocates and releases forever so
+`verify-heap.py` can `KILL` it and check that every page came back.
+
+`make verify-heap` boots the ISO, runs every demo, checks the free page count
+after each one, runs two `HEAPSTRESS` instances concurrently, inspects the live
+heap count in `USERINFO`, kills `HEAPCHURN`, repeats runs and re-runs an
+existing PEXE and ELF64 program.
+
+### Limitations
+
+- the heap only grows: `free()` coalesces but does not return pages, so a
+  process keeps its peak mapping until it exits. `SYS_HEAP_SHRINK` is the
+  obvious next call;
+- the maximum is 16 MiB per process and there is no `mmap`, no `sbrk`, no
+  guard page between the heap and the stack, and no per-allocation `mprotect`;
+- the allocator is not thread safe because a PavanOS process has one thread;
+- fragmentation is not compacted, only coalesced;
+- `aligned_alloc` accepts power-of-two alignments only and does not implement
+  `posix_memalign`.
 
 ## User file system access
 
@@ -1550,6 +1683,13 @@ window.
 - `thread_sleep()` is the only blocking primitive, so there is no I/O wait, no
   semaphore, no mutex and no message queue. The shell never blocks, it polls the
   keyboard ring buffer and halts between keystrokes.
+- The user heap only grows: `free()` coalesces but never unmaps pages, so a
+  process keeps its peak mapping (up to 16 MiB) until it exits. There is no
+  `mmap`, no `sbrk`, no `SYS_HEAP_SHRINK` and no guard page between the heap and
+  the stack.
+- `malloc` is first-fit and single-threaded; it coalesces but does not compact,
+  so a pathological alloc/free pattern can fragment the heap below its peak.
+  `aligned_alloc` accepts power-of-two alignments only.
 - No floating point in kernel threads: the build uses `-mgeneral-regs-only`, and
   no FPU/SSE state is saved on a context switch.
 - `MEMTEST` covers the allocators, not concurrency.
@@ -1581,8 +1721,9 @@ window.
 
 ## Next milestone
 
-Milestone 13 is complete; the next milestone must be approved first. Natural
+Milestone 14 is complete; the next milestone must be approved first. Natural
 candidates: `SYS_LSEEK` and `SYS_TRUNCATE` to remove the file API limitations
-above, a user `mmap`/`brk` window for a real heap, a blocking `SYS_READ` with a
-wait queue, signals and a user `KILL`/`EXEC` pair, or partition-aware volumes
-(`mount 1` selecting `usb0p2` instead of the whole stick).
+above, heap shrinking (`SYS_HEAP_SHRINK`) and a real `mmap`, a blocking
+`SYS_READ` with a wait queue, signals and a user `KILL`/`EXEC` pair, or
+partition-aware volumes (`mount 1` selecting `usb0p2` instead of the whole
+stick).

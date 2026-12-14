@@ -168,35 +168,46 @@ int uspace_alloc_pages(struct uspace *space, uint64_t virt, uint64_t pages,
     if (space == NULL || pages == 0)
         return USPACE_EINVAL;
 
+    uint64_t mapped = 0;
+
     for (uint64_t i = 0; i < pages; i++) {
         void *page = pmm_alloc_pages(1);
 
-        if (page == NULL) {
-            /* Roll back what this call already mapped. */
-            for (uint64_t j = 0; j < i; j++) {
-                uint64_t *pte = pte_for(space, virt + j * USPACE_PAGE_SIZE,
-                                        false);
-
-                if (pte != NULL && (*pte & USPACE_PRESENT) != 0) {
-                    pmm_free_pages((void *)(uintptr_t)(*pte & ADDR_MASK), 1);
-                    *pte = 0;
-                    space->user_pages--;
-                }
-            }
-
-            return USPACE_ENOMEM;
-        }
+        if (page == NULL)
+            goto rollback;
 
         int rc = uspace_map_page(space, virt + i * USPACE_PAGE_SIZE,
                                  (uint64_t)(uintptr_t)page, flags);
 
         if (rc != USPACE_OK) {
             pmm_free_pages(page, 1);
-            return rc;
+            goto rollback;
         }
+
+        mapped++;
     }
 
     return USPACE_OK;
+
+rollback:
+    /* A partially grown region must never stay mapped: the caller cannot
+     * describe it (the heap counter only moves on success) and the pages
+     * would leak until the process exits.  Only the pages this call mapped
+     * are released; a collision at `mapped` belongs to someone else. */
+    for (uint64_t j = 0; j < mapped; j++) {
+        uint64_t *pte = pte_for(space, virt + j * USPACE_PAGE_SIZE, false);
+
+        if (pte != NULL && (*pte & USPACE_PRESENT) != 0) {
+            pmm_free_pages((void *)(uintptr_t)(*pte & ADDR_MASK), 1);
+            *pte = 0;
+            space->user_pages--;
+
+            if ((read_cr3() & ADDR_MASK) == space->pml4_phys)
+                invlpg(virt + j * USPACE_PAGE_SIZE);
+        }
+    }
+
+    return USPACE_ENOMEM;
 }
 
 bool uspace_translate(const struct uspace *space, uint64_t virt,

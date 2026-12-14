@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <user_abi.h>
 
 /*
  * Per-process user address spaces.
@@ -19,6 +20,7 @@
  *   0x0000008000100000  private data   (RW, NX, user)  one page per process
  *   0x0000008000200000  stack top      (RW, NX, user)  4 pages below it
  *   0x00000080001F0000  stack guard    (unmapped)
+ *   0x0000008000400000  user heap      (RW, NX, user)  grows upward
  *
  * Everything below 0x0000008000000000 stays supervisor: the identity map of
  * the first 4 GiB, the direct map and the kernel windows.  A user access to
@@ -35,6 +37,10 @@
 #define USPACE_STACK_PAGES 4u
 #define USPACE_STACK_SIZE (USPACE_STACK_PAGES * USPACE_PAGE_SIZE)
 #define USPACE_STACK_BASE (USPACE_STACK_TOP - USPACE_STACK_SIZE)
+
+#define USPACE_HEAP_BASE       USER_HEAP_BASE
+#define USPACE_HEAP_PAGE_SIZE  USER_HEAP_PAGE_SIZE
+#define USPACE_HEAP_MAX_PAGES  USER_HEAP_MAX_PAGES
 
 /* Program text + data must fit below the private data page. */
 #define USPACE_IMAGE_MAX 0x100000ull
