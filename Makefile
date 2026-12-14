@@ -53,9 +53,10 @@ USER_BUILD  := $(BUILD)/user
 USER_CFLAGS := -m64 -std=gnu11 -O2 -g -ffreestanding -fno-pie -fno-pic \
 	-fno-stack-protector -fno-asynchronous-unwind-tables \
 	-fno-unwind-tables -mno-red-zone -mcmodel=large \
-	-mgeneral-regs-only -Wall -Wextra -Werror -I$(USER_DIR)
+	-mgeneral-regs-only -Wall -Wextra -Werror -I$(USER_DIR) -Ikernel/include
 USER_PROGS  := hello getpid yield sleeper exiter faulter privtest kwrite \
-	isolate spin echo
+	isolate spin echo fcreate fread fappend fdir fstat fremove ferrors \
+	fmulti fhold
 USER_IMAGES := $(patsubst %,$(USER_BUILD)/%.pex,$(USER_PROGS))
 USER_GEN    := $(BUILD)/user_images.c
 
@@ -70,6 +71,7 @@ TEST_BIN    := $(BUILD)/tests
 	usb-image verify-usb-image run-usb-image \
 	fault-iso verify-faults usb run-usb \
 	test test-host test-qemu disk disk-fresh run-disk clean
+.PHONY: verify-user verify-userfs
 
 all: kernel
 
@@ -214,6 +216,10 @@ verify-sched: $(ISO)
 verify-usb: $(ISO)
 	python3 scripts/verify-usb.py $(ISO)
 
+# Ring 3 file system syscalls over a persistent PavanFS volume.
+verify-userfs: $(ISO)
+	python3 scripts/verify-userfs.py $(ISO)
+
 # Fault-injection builds: 3 = breakpoint, 14 = page fault on an unmapped address.
 fault-iso:
 	$(MAKE) BUILD=$(BUILD)/fault EXTRA_CFLAGS=-DPAVANOS_FAULT_TEST=3 iso
@@ -231,7 +237,8 @@ HOST_TESTS := $(TEST_BIN)/test_kb_translate $(TEST_BIN)/test_char_queue \
 	$(TEST_BIN)/test_vrange $(TEST_BIN)/test_heap \
 	$(TEST_BIN)/test_proc $(TEST_BIN)/test_sched $(TEST_BIN)/test_pit \
 	$(TEST_BIN)/test_pci $(TEST_BIN)/test_usb $(TEST_BIN)/test_volumes \
-	$(TEST_BIN)/test_uptr $(TEST_BIN)/test_user_image
+	$(TEST_BIN)/test_uptr $(TEST_BIN)/test_user_image \
+	$(TEST_BIN)/test_fdtable
 
 test-host: $(HOST_TESTS)
 	@for test in $(HOST_TESTS); do echo "== $$test"; $$test || exit 1; done
@@ -306,6 +313,11 @@ $(TEST_BIN)/test_user_image: tests/host/test_user_image.c \
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
 
+$(TEST_BIN)/test_fdtable: tests/host/test_fdtable.c kernel/lib/fdtable.c \
+	kernel/lib/kstring.c
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
+
 $(TEST_BIN)/test_pit: tests/host/test_pit.c
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
@@ -328,6 +340,7 @@ test-qemu: $(ISO)
 	python3 scripts/verify-sched.py $(ISO)
 	python3 scripts/verify-usb.py $(ISO)
 	python3 scripts/verify-user.py $(ISO)
+	python3 scripts/verify-userfs.py $(ISO)
 	$(MAKE) fault-iso
 	python3 scripts/verify-faults.py $(BUILD)/fault/pavanos.iso $(BUILD)/fault-pf/pavanos.iso
 

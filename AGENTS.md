@@ -17,6 +17,7 @@ make verify-memory  # PMM/VMM/heap/DMA, MEM + MEMTEST, stress, leaks
 make verify-sched   # scheduler: timer, TASKLIST/START/KILL/SCHED, reaping
 make verify-usb     # xHCI + USB stick: enumeration, FORMAT, files, MOUNT
 make verify-user    # ring 3: RUN, syscalls, fault isolation, no page leaks
+make verify-userfs  # ring 3 file I/O over a persistent PavanFS image
 make verify-faults  # fault injection (#BP, #PF) must panic and halt
 make run-disk       # interactive boot with a disk image
 make run-usb        # interactive boot with a USB stick (qemu-xhci)
@@ -54,19 +55,22 @@ kernel/arch/     idt.c, isr_stubs.S, isr.c, pic.c, thread.c, thread_stub.S,
 kernel/drivers/  vga, serial, keyboard, kb_translate, ata (polled PIO), pit,
                  xhci (host controller), usb_core (enumeration),
                  usb_storage (Bulk-Only Transport + SCSI)
-kernel/fs/       block registry, vfs dispatch, pfs (disk), memfs (fallback)
+kernel/fs/       block registry, vfs dispatch, pfs (disk), memfs (fallback),
+                 user_fs (ring 3 file syscalls, descriptor table and hooks)
 kernel/mm/       pmm (physical policy), vmm (paging), kheap, dma, uspace
                  (per-process address spaces)
 kernel/lib/      pure helpers: kstring, ascii, path, shell_parse, char_queue,
                  memmap, physmap, vrange, heap, proc, sched, pci (config space),
                  usb (descriptors), usb_msc (CBW/CSW/SCSI), uptr (user pointer
-                 arithmetic), user_image (PEXE header)  (host-testable)
+                 arithmetic), user_image (PEXE header), fdtable
+                 (per-process descriptors)  (host-testable)
 kernel/shell/    shell.c (line editor), shell_cmds.c, shell_mem.c (MEM/MEMTEST),
                  shell_sched.c (TASKLIST/KILL/START/SCHED + built-in tasks),
                  shell_pci.c (PCI), shell_usb.c (USB/USBINFO/MOUNT),
                  shell_user.c (RUN/USERINFO)
-user/            user.ld, runtime.c/h and the ring 3 programs (PEXE images are
-                 built by scripts/mkuser.py and linked in as user_images.c)
+user/            user.ld, runtime.c/h (syscall wrappers, strings, console and
+                 file helpers) and the ring 3 programs (PEXE images are built by
+                 scripts/mkuser.py and linked in as user_images.c)
 tests/host/      one test binary per kernel/lib or kernel/fs module
 scripts/         qemu_harness.py, mkuser.py + verify-*.py driven by QEMU
                  serial/sendkey
@@ -125,6 +129,24 @@ scripts/         qemu_harness.py, mkuser.py + verify-*.py driven by QEMU
 - User images: text is RX, data and stack are RW/NX, the page below the stack
   stays unmapped, and `user_setup()` is the only place that builds a ring 3
   frame (`cs 0x23`, `ss 0x1b`, `rflags 0x202`, `RSP % 16 == 8`).
+- File system syscalls go through `user_fs_dispatch()` only. A descriptor is
+  validated by `fd_get()` on every operation, not just at open; a stale handle
+  must fail with `EBADF`, never reach the VFS.
+- User paths are copied out with `copy_user_string()` (one byte at a time after
+  `uspace_user_range()`) and data buffers are validated as a whole range before
+  the kernel touches them. Never pass a user pointer to the VFS directly.
+- A removed node invalidates every process's handle to it through the VFS
+  remove hook; a backend change (`FORMAT`, `MOUNT`) closes every user handle
+  through the backend hook. The reaper calls `user_fs_release()`.
+- Read-only volumes are enforced by `device_read_only()` inside PFS, not by
+  the shell. `VFS_EPERM` maps to `EROFS` for ring 3.
+- The VFS guard disables preemption. A file syscall takes it once around the
+  whole operation, so a path lookup and the descriptor allocation that follows
+  are atomic against a concurrent remove or FORMAT. A driver path reachable
+  from the VFS must not sleep while `sched_preempt_allowed()` is false:
+  `delay_ms()` in xhci.c busy-waits then. Sleeping there blocks the only
+  runnable thread while the lock keeps the scheduler from returning to it
+  (this hung `FORMAT C:` on a USB stick).
 
 ## Conventions
 

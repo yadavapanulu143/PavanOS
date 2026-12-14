@@ -23,7 +23,8 @@ enum vfs_error {
     VFS_ENAMETOOLONG,
     VFS_EFBIG,
     VFS_ENOTSUP,
-    VFS_ENOTFORMATTED
+    VFS_ENOTFORMATTED,
+    VFS_EPERM           /* the mounted volume is read-only */
 };
 
 /*

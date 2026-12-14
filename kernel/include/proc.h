@@ -1,6 +1,7 @@
 #ifndef PAVANOS_PROC_H
 #define PAVANOS_PROC_H
 
+#include <fdtable.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -73,6 +74,8 @@ struct process {
     uint64_t user_pages;      /* user pages owned (image, data, stack)         */
     uint32_t parent_pid;
     void *space;              /* struct uspace *                               */
+
+    struct fd_table fds;      /* ring 3 file and directory handles             */
 
     struct process *next;     /* ready queue link                              */
 };

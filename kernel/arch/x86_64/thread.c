@@ -14,6 +14,7 @@
 #include <keyboard.h>
 #include <pmm.h>
 #include <user.h>
+#include <user_fs.h>
 
 #define RFLAGS_IF 0x200ull
 
@@ -157,7 +158,7 @@ const struct scheduler *thread_scheduler(void)
     return &sched;
 }
 
-const struct proc_table *thread_table(void)
+struct proc_table *thread_table(void)
 {
     return &procs;
 }
@@ -361,6 +362,7 @@ static void thread_reap(void)
 
         if ((zombie->flags & PROC_FLAG_USER) != 0) {
             keyboard_release_reader((int)zombie->pid);
+            user_fs_release(zombie);
             user_release(zombie);
         }
 

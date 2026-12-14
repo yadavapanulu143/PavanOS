@@ -4,19 +4,24 @@ An independent x86-64 operating system with its own kernel, its own persistent
 file system and a Windows CMD-style command shell. No GUI: the system is
 text-only, using VGA text mode and a serial console for output.
 
-**Current milestone (9): user mode and process isolation.** GRUB loads the
-kernel through Multiboot 1 on BIOS and Multiboot 2 on UEFI, the boot stub
-switches to 64-bit long mode with a 4 GiB identity map and a direct map, the
-kernel installs its own IDT, remaps the PIC, services the PS/2 keyboard on IRQ1
-and the PIT on IRQ0, builds a physical page allocator from the firmware memory
-map, installs a paging layer with guarded map/unmap windows, runs a growable
-kernel heap with `kmalloc`/`kfree`, and schedules tasks: every task gets a
-16 KiB stack and a process control block, the timer preempts it after a 3 tick
-slice and a round-robin scheduler picks the next one. Milestone 9 adds ring 3:
-a user program gets its own PML4, a private data page and a guarded stack, runs
-at CPL 3 and calls the kernel through `int 0x80`; a fault in user mode kills
-that process and nothing else. The ATA disk and PavanFS from milestone 4, the
-xHCI driver and USB mass storage from milestone 7, the hybrid USB image from
+**Current milestone (10): user-space file system access and application
+runtime.** GRUB loads the kernel through Multiboot 1 on BIOS and Multiboot 2
+on UEFI, the boot stub switches to 64-bit long mode with a 4 GiB identity map
+and a direct map, the kernel installs its own IDT, remaps the PIC, services the
+PS/2 keyboard on IRQ1 and the PIT on IRQ0, builds a physical page allocator
+from the firmware memory map, installs a paging layer with guarded map/unmap
+windows, runs a growable kernel heap with `kmalloc`/`kfree`, and schedules
+tasks: every task gets a 16 KiB stack and a process control block, the timer
+preempts it after a 3 tick slice and a round-robin scheduler picks the next
+one. Milestone 9 adds ring 3: a user program gets its own PML4, a private data
+page and a guarded stack, runs at CPL 3 and calls the kernel through `int
+0x80`; a fault in user mode kills that process and nothing else. Milestone 10
+gives ring 3 its own file descriptors: `OPEN`, `CREATE`, `FREAD`, `FWRITE`,
+`STAT`, `OPENDIR`/`READDIR`, `DELETE`, `MKDIR`/`RMDIR` and `CLOSE` reach
+PavanFS through a per-process descriptor table, every path and buffer is
+validated against the process address space, and a read-only volume is
+refused in the kernel. The ATA disk and PavanFS from milestone 4, the xHCI
+driver and USB mass storage from milestone 7, the hybrid USB image from
 milestone 8 and the shell still run on top of it.
 
 ```
@@ -30,7 +35,7 @@ Memory: 255 MiB usable, 65407 pages of 4 KiB, 65177 free
 Paging: 4 KiB pages, 4 windows, NX enabled
 Heap: 68 KiB mapped, 68 KiB free
 Tasks: round-robin, 100 Hz timer, 3 tick slice
-User mode: ring 3, int 0x80, 11 user programs, per-process page tables
+User mode: ring 3, int 0x80, 20 user programs, per-process page tables
 Disk: ATA PIO QEMU HARDDISK, 32768 sectors (16384 KiB)
 Filesystem: PavanFS, 16370 KiB free of 16371 KiB
 C:\>
@@ -581,7 +586,7 @@ kernel.
 | `KILL <pid>` | Terminates a task by pid; the idle and main threads are protected |
 | `SCHED` | Prints scheduler statistics |
 | `RUN [program]` | Lists the embedded ring 3 programs, or starts one |
-| `USERINFO` | Selectors, TSS, user layout and every user process with its CR3 and page count |
+| `USERINFO` | Selectors, TSS, user layout and every user process with its CR3, page count and open descriptor count |
 | `RD path` | Removes an empty directory; refuses the current directory and its ancestors |
 | `TYPE file` | Prints a text file |
 | `COPY src [dst]` | Copies a file; an existing destination file is overwritten, a destination directory receives a copy with the source name |
@@ -597,7 +602,7 @@ kernel.
 | `USB [rescan]` | Lists the xHCI controller, the attached devices and the volumes |
 | `USBINFO <n>` | Shows one device: descriptors, endpoints, storage statistics, controller registers |
 | `MOUNT [n]` | Lists the volumes, or mounts volume `n` as drive `C:` |
-| `VER` | Prints `PavanOS [Version 0.8.0]` |
+| `VER` | Prints `PavanOS [Version 0.10.0]` |
 | `EXIT` | Leaves the interpreter and idles the kernel |
 
 Error messages follow CMD: `The system cannot find the file specified.`,
@@ -629,7 +634,7 @@ Writing the image to a stick and booting it: see **Live USB boot** below.
 
 | Target | Coverage |
 |---|---|
-| `test-host` | 17905 checks: keyboard translation, ring buffer, tokenizer (including `>`/`>>`), path resolution, memfs, block layer bounds/errors/partition slices/read-only devices, volume discovery and the Live USB read-only policy (ATA vs USB by bus provenance, MOUNT/FORMAT/direct-write refusal, byte-identical internal disk), PavanFS format/mount/file/dir/rename/move/disk-full/inode-exhaustion/corruption/persistence, memory map parsing (unsorted, padded, truncated, corrupt, >4 GiB, fallback), bitmap allocation (first fit, alignment, exhaustion, double free, largest run), virtual range allocation (coalescing, 2000-step randomised alloc/free), the heap (coalescing, growth, exhaustion, alignment, corruption detection, 4000-step randomised alloc/free), the process table (pid allocation and wraparound, every legal and illegal state transition, slot reuse, name rules, table exhaustion), the scheduler (FIFO queue, three-thread round robin with the fairness bound, slice accounting, sleepers waking on the right tick, blocking, killing queued and running tasks, zombie dedup, preemption lock) the PIT divisor arithmetic, PCI configuration addressing/BAR decoding, and USB descriptor parsing plus the mass storage CBW/CSW/SCSI command set |
+| `test-host` | 18014 checks: keyboard translation, ring buffer, tokenizer (including `>`/`>>`), path resolution, memfs, block layer bounds/errors/partition slices/read-only devices, volume discovery and the Live USB read-only policy (ATA vs USB by bus provenance, MOUNT/FORMAT/direct-write refusal, byte-identical internal disk), PavanFS format/mount/file/dir/rename/move/disk-full/inode-exhaustion/corruption/persistence, memory map parsing (unsorted, padded, truncated, corrupt, >4 GiB, fallback), bitmap allocation (first fit, alignment, exhaustion, double free, largest run), virtual range allocation (coalescing, 2000-step randomised alloc/free), the heap (coalescing, growth, exhaustion, alignment, corruption detection, 4000-step randomised alloc/free), the process table (pid allocation and wraparound, every legal and illegal state transition, slot reuse, name rules, table exhaustion), the scheduler (FIFO queue, three-thread round robin with the fairness bound, slice accounting, sleepers waking on the right tick, blocking, killing queued and running tasks, zombie dedup, preemption lock) the PIT divisor arithmetic, PCI configuration addressing/BAR decoding, and USB descriptor parsing plus the mass storage CBW/CSW/SCSI command set |
 | `verify` | Serial banner, VGA text buffer via `pmemsave`, screen dump, PS/2 controller |
 | `verify-keyboard` | QEMU `sendkey` scancodes replayed from the COM1 echo |
 | `verify-shell` | 31 checks against the in-memory backend: prompt, help, all commands, quoting, errors, `CLS` verified in the VGA buffer, `EXIT` |
@@ -637,6 +642,7 @@ Writing the image to a stick and booting it: see **Live USB boot** below.
 | `verify-memory` | 32 checks: boot memory/paging/heap lines, `MEM` sections and windows, every `MEMTEST` stage, repeated runs leak nothing, 1000-page stress run, rejected parameters, and PavanFS still consistent afterwards (disposable 16 MiB image) |
 | `verify-sched` | 37 checks: scheduler boot line, `TASKLIST` (idle, main thread, boot stack), `SCHED` counters and a timer that really advances, `START` creating tasks whose tick counts grow, the shell staying responsive next to a busy loop, a blocked sleeper, an exiting task being reaped, `KILL` (running, blocked, idle, main, unknown, non-numeric, usage), stacks returned to the PMM, ABI stack alignment at entry, ten-task create/kill stress with no leak, and `HELP`/`MD`/`MEMTEST`/`VER` still working |
 | `verify-user` | 36 checks: the boot line, `USERINFO` before and after a run, `RUN` listing and rejection, `SYS_WRITE`/`GETPID`/`YIELD`/`SLEEP`/`EXIT` from ring 3, page fault and `#GP` containment, `SYS_READ` from the keyboard, two live processes with distinct CR3 values, `TASKLIST` task types, `KILL`, and page counts that stay flat across repeated runs, faults and kills |
+| `verify-userfs` | 27 checks over two boots of one PavanFS image: `FORMAT`, `FCREATE`, `FREAD`, `FAPPEND`, `FDIR`, `FSTAT`, `FREMOVE`, `FERRORS`, two concurrent `FMULTI` processes, `FHOLD` exiting with an open descriptor, `DEL` invalidating another process's handle, repeated runs leaving pages and blocks unchanged, `CHKDSK`, and reboot persistence |
 | `verify-usb` | 38 checks over four boots: xHCI detection, device enumeration, `USB`/`USBINFO` output, `FORMAT` on a stick, `PAVANFS1` superblock on the image, file create/read/copy, `CHKDSK`, reboot persistence, read-only session leaves the image byte-identical, `MOUNT` switching between the ATA disk and the stick, a controller with no device attached, and live mode keeping the internal ATA disk read-only while the stick owns `C:` |
 | `verify-faults` | `#BP` and `#PF` dumps with `CR2`, halting instead of rebooting |
 | `verify-usb-image` | one image, two boots: BIOS (GRUB 2 `boot.img`/`core.img` from the MBR) and UEFI (OVMF runs `BOOTX64.EFI`), then a third UEFI boot that counts lit pixels in the firmware framebuffer, because UEFI machines have no VGA text mode |
@@ -1004,7 +1010,16 @@ executes `cli` at CPL 3, which raises `#GP` because `IOPL` is 0.
 C:\> run
   ECHO      4152 bytes
   EXITER    4152 bytes
+  FAPPEND   8248 bytes
   FAULTER   4152 bytes
+  FCREATE   8248 bytes
+  FDIR      8248 bytes
+  FERRORS   8248 bytes
+  FHOLD     8248 bytes
+  FMULTI    8248 bytes
+  FREAD     8248 bytes
+  FREMOVE   8248 bytes
+  FSTAT     4152 bytes
   GETPID    4152 bytes
   HELLO     4152 bytes
   ISOLATE   4152 bytes
@@ -1020,12 +1035,130 @@ Selectors: kernel CS 0x8 DS 0x10, user CS 0x23 DS 0x1b
 TSS selector 0x28, RSP0 0x000000000018d000 (0 while the CPU runs in ring 0)
 Current task: PID 1 KERNEL (ring 0)
 User layout: code 0x0000008000000000, data 0x0000008000100000, stack 0x0000008000200000
-PID  Name      State      CR3               Entry              Pages
-  2  SPIN      READY      0x000000000018d000 0x0000008000000000      6
+PID  Name      State      CR3               Entry              Pages FDs
+  2  SPIN      READY      0x000000000018d000 0x0000008000000000      6   0
 ```
 
 `TASKLIST` marks these tasks with a `user` type, `KILL` terminates them from
 the shell, and the same reaper that handles a normal exit frees their memory.
+
+## User file system access
+
+Milestone 10 gives a ring 3 process its own file descriptors. The kernel entry
+point is `kernel/fs/user_fs.c`; `int 0x80` sends numbers 7..19 there before the
+console calls. `kernel/include/user_abi.h` is shared by the kernel and
+`user/runtime.c`, so a change to a structure, a constant or an error code is a
+compile error on both sides instead of a silent ABI mismatch.
+
+### System calls
+
+| Number | Name | Arguments | Result |
+|---|---|---|---|
+| 7 | `SYS_OPEN` | `rdi` path, `rsi` flags | file descriptor |
+| 8 | `SYS_READ_FILE` | reserved | `-ENOSYS` |
+| 9 | `SYS_CLOSE` | `rdi` descriptor | `0` |
+| 10 | `SYS_FREAD` | `rdi` descriptor, `rsi` buffer, `rdx` length | bytes read |
+| 11 | `SYS_FWRITE` | `rdi` descriptor, `rsi` buffer, `rdx` length | bytes written |
+| 12 | `SYS_CREATE` | `rdi` path | file descriptor |
+| 13 | `SYS_DELETE` | `rdi` path | `0` |
+| 14 | `SYS_STAT` | `rdi` path, `rsi` `struct user_stat *` | `0` |
+| 15 | `SYS_MKDIR` | `rdi` path | `0` |
+| 16 | `SYS_OPENDIR` | `rdi` path | directory descriptor |
+| 17 | `SYS_READDIR` | `rdi` descriptor, `rsi` `struct user_dirent *` | `1`, `0` at end |
+| 18 | `SYS_CLOSEDIR` | `rdi` descriptor | `0` |
+| 19 | `SYS_RMDIR` | `rdi` path | `0` |
+
+`USER_O_RDONLY`, `USER_O_WRONLY`, `USER_O_RDWR` and `USER_O_APPEND` are the
+only accepted flags. One call moves at most `SYS_FILE_IO_MAX` (4096) bytes and
+a path is at most `USER_PATH_MAX` (128) characters. Errors are negative POSIX
+numbers (`-ENOENT`, `-EBADF`, `-EFAULT`, `-EROFS`, ...); `uerrstr()` in the
+runtime turns them into text.
+
+### Descriptor table
+
+`struct fd_table` is embedded in the PCB (`kernel/include/fdtable.h`,
+`kernel/lib/fdtable.c`) and holds `FD_MAX` (16) entries. Each entry stores the
+VFS node, the kind (`FD_KIND_FILE` or `FD_KIND_DIR`), the access bits, the
+current offset, the directory cursor and the `O_APPEND` flag. `fd_alloc()`
+takes the first free slot, `fd_get()` validates the index on every operation,
+and `fd_close_all()` releases the whole table.
+
+The offset belongs to the descriptor, so two `OPEN`s of one file read
+independently. `O_APPEND` computes the offset from the current file size on
+every write instead of trusting the stored offset.
+
+### Validating user memory
+
+The kernel never dereferences a user pointer directly:
+
+- `copy_user_string()` accepts a path one byte at a time, calling
+  `uspace_user_range()` for every address before reading it. A kernel address,
+  an unmapped page or a missing terminator fails with `-EFAULT` or
+  `-ENAMETOOLONG` before the VFS is reached.
+- `SYS_FREAD`, `SYS_FWRITE`, `SYS_STAT` and `SYS_READDIR` validate the whole
+  destination or source range first (`uspace_user_range()` checks the
+  canonical form, the user half and the present/writable bits).
+- Paths are normalised with the same `path_resolve()` the shell uses, relative
+  to the root of `C:`. There is no per-process working directory yet.
+
+### Lifecycle and stale handles
+
+A descriptor must never outlive the object it names:
+
+- The reaper calls `user_fs_release()` before `user_release()`, so a process
+  that exits with a file open returns its descriptors, address space and stack.
+- `vfs_remove()` and `vfs_rmdir()` call the remove hook, which clears every
+  process's handle to the removed node. A later `SYS_FREAD` on that handle
+  returns `-EBADF`; it never reaches a freed inode.
+- `FORMAT` and `MOUNT` change the backend, and the backend hook closes every
+  user handle in every live process.
+- `USERINFO` now prints the open descriptor count next to the page count.
+
+### Serialising the VFS
+
+The shell and ring 3 both call the VFS. `vfs_set_guard()` installs
+`sched_preempt_disable`/`sched_preempt_enable`, and every public VFS function
+wraps its work in `VFS_GUARDED()`, so a syscall cannot be preempted halfway
+through a PFS operation. Each file syscall takes the guard once around the
+whole operation, so a path lookup and the descriptor allocation that follows
+cannot be split by a concurrent `DEL` or `FORMAT`. `FORMAT` and `MOUNT` take
+the same guard around the format or mount call and the backend switch. Because
+the guard disables preemption, a USB transfer reached from a guarded call
+polls in place instead of sleeping (`delay_ms()` in `xhci.c`); sleeping would
+block the only runnable thread while the lock keeps the scheduler from
+returning to it.
+
+### Read-only volumes
+
+`pfs.c` asks `device_read_only()` in `create_node`, `destroy_node`,
+`move_node`, `write_node` and `pfs_format`. A read-only device returns
+`VFS_EPERM`, which the shell prints as an error and ring 3 receives as
+`-EROFS`. This is the kernel's own check, independent of the shell's warning
+and of the live USB policy.
+
+### Programs
+
+Nine new ring 3 programs exercise the ABI from the other side:
+
+| Program | What it checks |
+|---|---|
+| `FCREATE` | create, write, stat, a 4 KiB buffer and a rejected 4097-byte write |
+| `FREAD` | two descriptors of one file read independently |
+| `FAPPEND` | `O_APPEND` appends without truncating |
+| `FDIR` | `OPENDIR`/`READDIR`/`CLOSEDIR` list the root |
+| `FSTAT` | metadata and `ENOENT` for a missing file |
+| `FREMOVE` | create and remove a directory and a file |
+| `FERRORS` | bad descriptors, kernel pointers, read-only descriptors, empty I/O |
+| `FMULTI` | two processes write and read their own pid-named file at the same time |
+| `FHOLD` | exit with an open descriptor, and `DEL` invalidating it from the shell |
+
+`user/runtime.c` provides the wrappers (`sys_open()`, `sys_fread()`,
+`sys_mkdir()`, ...) plus `ustrlen()`, `ustrcmp()`, `uitoa()`, `ureadline()` and
+`uerrstr()`, so the programs do not need a hosted libc.
+
+`make verify-userfs` formats a 16 MiB image, runs every program, checks two
+concurrent processes, checks page and block counts across repeated runs, then
+reboots and verifies the files and their contents.
 
 ## Live USB boot
 
@@ -1229,10 +1362,9 @@ window.
 
 ## Next milestone
 
-Not started; milestone 9 must be approved first. Natural candidates: loading a
-user program from PavanFS instead of embedding it (`RUN C:\HELLO.PEX`), which
-needs a small file system client in the kernel and a `SYS_OPEN`/`SYS_READ_FILE`
-pair, or a blocking `SYS_READ` with a proper wait queue so a process can wait
-for a key without spinning, or partition-aware volumes (`mount 1` selecting
-`usb0p2` instead of the whole stick) now that the block layer knows about
-slices.
+Not started; milestone 10 must be approved first. Natural candidates: loading
+a user program from PavanFS instead of embedding it (`RUN C:\HELLO.PEX`), now
+that the kernel file system client and `SYS_OPEN`/`SYS_FREAD` exist, or a
+blocking `SYS_READ` with a proper wait queue so a process can wait for a key
+without spinning, or partition-aware volumes (`mount 1` selecting `usb0p2`
+instead of the whole stick) now that the block layer knows about slices.

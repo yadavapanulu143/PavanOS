@@ -149,7 +149,9 @@ int cmd_mount(struct shell_state *state, const struct shell_args *args)
         return SHELL_CONTINUE;
     }
 
+    vfs_guard_enter();
     int rc = volumes_mount(index);
+    vfs_guard_leave();
 
     if (rc == VOLUMES_EPERM) {
         if (volumes_live_mode() && volume->bus == BLOCK_BUS_ATA)

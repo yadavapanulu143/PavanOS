@@ -1,6 +1,7 @@
 /* User mode commands: RUN and USERINFO. */
 
 #include <console.h>
+#include <fdtable.h>
 #include <gdt.h>
 #include <kstring.h>
 #include <shell_cmds.h>
@@ -158,7 +159,7 @@ int cmd_userinfo(struct shell_state *state, const struct shell_args *args)
 
         if (users == 0)
             kprintf("PID  Name      State      CR3               Entry             "
-                    " Pages\n");
+                    " Pages FDs\n");
 
         print_uint_padded(p->pid, 3);
         kprintf("  ");
@@ -169,6 +170,8 @@ int cmd_userinfo(struct shell_state *state, const struct shell_args *args)
         print_hex64(p->user_entry);
         kprintf(" ");
         print_uint_padded(p->user_pages, 6);
+        kprintf(" ");
+        print_uint_padded(fd_table_used(&p->fds), 3);
         kprintf("\n");
         users++;
     }

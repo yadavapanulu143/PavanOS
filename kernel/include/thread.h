@@ -72,7 +72,7 @@ int thread_kill(uint32_t pid);
 
 struct process *thread_current(void);
 const struct scheduler *thread_scheduler(void);
-const struct proc_table *thread_table(void);
+struct proc_table *thread_table(void);
 
 /* Re-check the canary page of every live stack; returns the overflow count. */
 uint32_t thread_check_stacks(void);

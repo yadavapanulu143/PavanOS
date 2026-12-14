@@ -218,7 +218,7 @@ static void delay_ms(uint32_t ms)
     if (ms == 0)
         return;
 
-    if (thread_active()) {
+    if (thread_active() && sched_preempt_allowed()) {
         /* One scheduler tick is 10 ms at the PIT rate. */
         uint64_t ticks = (ms + 9u) / 10u;
 
@@ -226,6 +226,9 @@ static void delay_ms(uint32_t ms)
         return;
     }
 
+    /* A guarded VFS call disables preemption but can still reach a transfer.
+     * Sleeping here would block the only runnable thread while the lock keeps
+     * the scheduler from switching back, so wait in place instead. */
     for (uint32_t i = 0; i < ms; i++)
         for (uint32_t j = 0; j < 100000u; j++)
             __asm__ volatile("pause");

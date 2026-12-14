@@ -647,14 +647,17 @@ static int cmd_format(struct shell_state *state, const struct shell_args *args)
         return SHELL_CONTINUE;
     }
 
+    vfs_guard_enter();
     int rc = pfs_format(dev);
 
     if (rc != VFS_OK) {
+        vfs_guard_leave();
         kprintf("Format failed: %s\n", vfs_strerror(rc));
         return SHELL_CONTINUE;
     }
 
     vfs_set_backend(pfs_backend());
+    vfs_guard_leave();
     state->cwd = vfs_root();
 
     uint32_t free_bytes = 0;

@@ -18,6 +18,7 @@
 #include <keyboard.h>
 #include <pit.h>
 #include <thread.h>
+#include <user_fs.h>
 #include <uspace.h>
 
 /* Hand a result back to user mode without rescheduling. */
@@ -93,6 +94,13 @@ uint64_t syscall_dispatch(struct interrupt_frame *frame)
         (process->flags & PROC_FLAG_USER) == 0)
         return sys_return(frame, -SYS_EPERM);
 
+    /* File system calls share one dispatcher so the descriptor checks and the
+     * user-pointer rules live in a single place. */
+    if (frame->rax >= SYS_OPEN && frame->rax <= SYS_MAX_NUMBER)
+        return sys_return(frame, user_fs_dispatch(process, frame->rax,
+                                                  frame->rdi, frame->rsi,
+                                                  frame->rdx));
+
     switch (frame->rax) {
     case SYS_WRITE:
         return sys_write(process, frame);
@@ -115,10 +123,6 @@ uint64_t syscall_dispatch(struct interrupt_frame *frame)
                 process->name, (int)frame->rdi);
         frame->rax = 0;
         return thread_exit_current(frame, (int)frame->rdi);
-
-    case SYS_OPEN:
-    case SYS_READ_FILE:
-        return sys_return(frame, -SYS_ENOSYS);
 
     default:
         return sys_return(frame, -SYS_EINVAL);

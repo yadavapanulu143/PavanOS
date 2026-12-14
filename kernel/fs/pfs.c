@@ -93,6 +93,15 @@ static int fail(int error)
     return error;
 }
 
+/* The block layer already refuses writes; checking here keeps the in-memory
+ * bitmaps clean and gives the caller a precise read-only error. */
+static bool device_read_only(void)
+{
+    struct block_device *dev = block_device_at(device_index);
+
+    return dev != 0 && dev->read_only;
+}
+
 static int read_sector(uint32_t lba, void *buffer)
 {
     return block_read(device_index, lba, buffer, 1) == BLOCK_OK ? VFS_OK : VFS_EIO;
@@ -440,6 +449,9 @@ static int create_node(vfs_node_t parent, const char *name, uint8_t type)
     if (!mounted)
         return fail(VFS_ENOTFORMATTED);
 
+    if (device_read_only())
+        return fail(VFS_EPERM);
+
     if (parent < 0 || parent >= (vfs_node_t)PFS_MAX_INODES)
         return fail(VFS_EINVAL);
 
@@ -480,6 +492,9 @@ static int create_node(vfs_node_t parent, const char *name, uint8_t type)
 
 static int destroy_node(uint32_t ino, bool expect_dir)
 {
+    if (device_read_only())
+        return fail(VFS_EPERM);
+
     struct pfs_inode node;
 
     if (inode_read(ino, &node) != VFS_OK)
@@ -523,6 +538,9 @@ static int move_node(uint32_t ino, uint32_t newparent, const char *newname)
 {
     if (!mounted)
         return fail(VFS_ENOTFORMATTED);
+
+    if (device_read_only())
+        return fail(VFS_EPERM);
 
     if (!name_valid(newname))
         return fail(VFS_EINVAL);
@@ -633,6 +651,9 @@ static int write_node(uint32_t ino, uint32_t offset, const void *buffer,
 {
     if (!mounted)
         return fail(VFS_ENOTFORMATTED);
+
+    if (device_read_only())
+        return fail(VFS_EPERM);
 
     struct pfs_inode node;
     if (inode_read(ino, &node) != VFS_OK)
@@ -751,6 +772,9 @@ int pfs_format(struct block_device *dev)
 
     if (dev->sector_count > PFS_MAX_SECTORS)
         return fail(VFS_EINVAL);
+
+    if (dev->read_only)
+        return fail(VFS_EPERM);
 
     int index = block_register(dev);
     if (index < 0)

@@ -29,6 +29,7 @@
 #include <stdint.h>
 #include <thread.h>
 #include <user.h>
+#include <user_fs.h>
 #include <usb_core.h>
 #include <usb_storage.h>
 #include <vfs.h>
@@ -176,6 +177,10 @@ void kmain(uint32_t magic, uint32_t mb_info)
     if (user_init() != USER_OK) {
         kprintf("User mode: unavailable (address space setup failed)\n");
     }
+
+    /* File system syscalls: serialise VFS access and install the handle hooks
+     * before any task can reach the shell. */
+    user_fs_init();
 
     if (pit_init(THREAD_TIMER_HZ) != PIT_OK) {
         kprintf("Tasks: timer initialisation failed\n");

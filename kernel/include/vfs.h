@@ -20,6 +20,24 @@ void vfs_set_backend(const struct vfs_backend *backend);
 const struct vfs_backend *vfs_backend(void);
 const char *vfs_backend_name(void);
 
+/*
+ * Serialise VFS access against the scheduler. The kernel installs hooks that
+ * raise the preemption lock around every vfs_* call, so a shell command that
+ * is half way through a backend operation cannot be preempted by a user
+ * process entering the same non-reentrant state. Host tests leave them NULL.
+ */
+void vfs_set_guard(void (*begin)(void), void (*end)(void));
+void vfs_guard_enter(void);
+void vfs_guard_leave(void);
+
+/* Called after a successful remove/rmdir, so open handles can be invalidated. */
+typedef void (*vfs_node_hook_fn)(vfs_node_t node);
+void vfs_set_remove_hook(vfs_node_hook_fn hook);
+
+/* Called when the installed backend changes (FORMAT, MOUNT, fallback). */
+typedef void (*vfs_backend_hook_fn)(void);
+void vfs_set_backend_hook(vfs_backend_hook_fn hook);
+
 /* Reset or re-create the backend's contents (no-op for PavanFS). */
 void vfs_init(void);
 

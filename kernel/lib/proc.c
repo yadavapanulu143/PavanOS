@@ -69,6 +69,7 @@ static void proc_clear(struct process *process)
     process->exit_code = 0;
     process->start.entry = NULL;
     process->start.arg = NULL;
+    memset(&process->fds, 0, sizeof(process->fds));
     process->next = NULL;
 }
 

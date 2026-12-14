@@ -1,0 +1,88 @@
+#ifndef PAVANOS_USER_ABI_H
+#define PAVANOS_USER_ABI_H
+
+#include <stdint.h>
+
+/*
+ * Shared ring 3 ABI: system call numbers, error codes and the structures the
+ * kernel copies to and from user buffers.
+ *
+ * The kernel and the user runtime both include this header, so a layout change
+ * is a compile error on both sides instead of a silent mismatch.
+ */
+
+#define USER_ABI_VERSION 1u
+
+#define USER_PATH_MAX 128u
+#define USER_NAME_MAX 32u
+#define USER_FD_MAX   16u
+
+/* struct user_stat.type and struct user_dirent.type. */
+#define USER_TYPE_FILE 0u
+#define USER_TYPE_DIR  1u
+
+struct user_stat {
+    uint32_t size;
+    uint32_t type;
+    uint32_t links;
+    uint32_t reserved[5];
+};
+
+struct user_dirent {
+    uint32_t size;
+    uint32_t type;
+    char name[USER_NAME_MAX];
+};
+
+/* open() flags. */
+#define USER_O_RDONLY 0x0u
+#define USER_O_WRONLY 0x1u
+#define USER_O_RDWR   0x2u
+#define USER_O_APPEND 0x4u
+
+/* System call numbers (int 0x80, number in rax). */
+#define SYS_WRITE     1   /* rdi=buffer rsi=length -> bytes written      */
+#define SYS_READ      2   /* rdi=buffer rsi=length -> bytes read (0 none) */
+#define SYS_EXIT      3   /* rdi=status, never returns                    */
+#define SYS_YIELD     4   /* reschedule                                   */
+#define SYS_SLEEP     5   /* rdi=milliseconds -> 0                        */
+#define SYS_GETPID    6   /* -> pid                                       */
+#define SYS_OPEN      7   /* rdi=path rsi=flags -> fd                     */
+#define SYS_READ_FILE 8   /* reserved, returns -ENOSYS                    */
+#define SYS_CLOSE     9   /* rdi=fd -> 0                                  */
+#define SYS_FREAD     10  /* rdi=fd rsi=buffer rdx=length -> bytes        */
+#define SYS_FWRITE    11  /* rdi=fd rsi=buffer rdx=length -> bytes        */
+#define SYS_CREATE    12  /* rdi=path -> fd                               */
+#define SYS_DELETE    13  /* rdi=path -> 0                                */
+#define SYS_STAT      14  /* rdi=path rsi=struct user_stat * -> 0         */
+#define SYS_MKDIR     15  /* rdi=path -> 0                                */
+#define SYS_OPENDIR   16  /* rdi=path -> dir fd                           */
+#define SYS_READDIR   17  /* rdi=dirfd rsi=struct user_dirent * -> 1/0    */
+#define SYS_CLOSEDIR  18  /* rdi=dirfd -> 0                               */
+#define SYS_RMDIR     19  /* rdi=path -> 0                                */
+
+#define SYS_MAX_NUMBER SYS_RMDIR
+
+/* Errors are returned negated. */
+#define SYS_EPERM        1
+#define SYS_ENOENT       2
+#define SYS_EIO          5
+#define SYS_EBADF        9
+#define SYS_ENOMEM      12
+#define SYS_EFAULT      14
+#define SYS_EEXIST      17
+#define SYS_ENODEV      19
+#define SYS_ENOTDIR     20
+#define SYS_EISDIR      21
+#define SYS_EINVAL      22
+#define SYS_EMFILE      24
+#define SYS_EFBIG       27
+#define SYS_ENOSPC      28
+#define SYS_EROFS       30
+#define SYS_ERANGE      34
+#define SYS_ENAMETOOLONG 36
+#define SYS_ENOSYS      38
+#define SYS_ENOTEMPTY   39
+#define SYS_ENOTSUP     95
+
+#endif

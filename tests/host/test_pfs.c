@@ -443,6 +443,43 @@ static void test_persistence(void)
     CHECK(info.problems == 0);
 }
 
+static void test_read_only(void)
+{
+    CHECK(pfs_format(&disk) == VFS_OK);
+    vfs_set_backend(pfs_backend());
+
+    vfs_node_t file = create(vfs_root(), "RO.TXT");
+    CHECK(file != VFS_INVALID);
+    CHECK(write_all(file, "before") == VFS_OK);
+
+    vfs_node_t dir = mkdir(vfs_root(), "RODIR");
+    CHECK(dir != VFS_INVALID);
+
+    disk.read_only = true;
+    CHECK(pfs_mount(&disk) == VFS_OK);
+    vfs_set_backend(pfs_backend());
+
+    CHECK(create(vfs_root(), "NEW.TXT") == VFS_INVALID);
+    CHECK(vfs_last_error() == VFS_EPERM);
+    CHECK(vfs_write(file, 0, "x", 1) == VFS_EPERM);
+    CHECK(vfs_remove(file) == VFS_EPERM);
+    CHECK(vfs_rmdir(dir) == VFS_EPERM);
+    CHECK(vfs_move(file, vfs_root(), "MOVED.TXT") == VFS_EPERM);
+    CHECK(vfs_mkdir(vfs_root(), "NODIR") == VFS_INVALID);
+    CHECK(vfs_last_error() == VFS_EPERM);
+    CHECK(strcmp(vfs_strerror(VFS_EPERM),
+                 "The volume is read-only.") == 0);
+    CHECK(pfs_format(&disk) == VFS_EPERM);
+
+    disk.read_only = false;
+    CHECK(pfs_mount(&disk) == VFS_OK);
+    vfs_set_backend(pfs_backend());
+
+    struct pfs_info info;
+    CHECK(pfs_check(&info) == VFS_OK);
+    CHECK(info.problems == 0);
+}
+
 static void test_limits(void)
 {
     /* Small device: below the minimum size. */
@@ -475,6 +512,7 @@ int main(void)
     test_inode_exhaustion();
     test_corruption();
     test_persistence();
+    test_read_only();
     test_limits();
 
     printf("%d checks, %d failures\n", checks, failures);
