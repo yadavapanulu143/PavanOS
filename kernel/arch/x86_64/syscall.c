@@ -22,6 +22,8 @@
 #include <user_exec.h>
 #include <user_fs.h>
 #include <uspace.h>
+#include <vmm.h>
+#include <wait_queue.h>
 
 /* Hand a result back to user mode without rescheduling. */
 static uint64_t sys_return(struct interrupt_frame *frame, int64_t value)
@@ -50,23 +52,151 @@ static uint64_t sys_write(struct process *process, struct interrupt_frame *frame
     return sys_return(frame, (int64_t)length);
 }
 
-static uint64_t sys_read(struct process *process, struct interrupt_frame *frame)
+static bool user_byte(const struct uspace *space, uint64_t address,
+                      uint8_t *out)
+{
+    uint64_t phys = 0;
+
+    if (!uspace_translate(space, address, &phys, NULL))
+        return false;
+
+    *out = *(const uint8_t *)phys_to_virt(phys);
+    return true;
+}
+
+/* A blocking read is restarted by rewinding RIP to the int 0x80 opcode.  Only
+ * accept the two-byte instruction the ABI defines, so a malformed call cannot
+ * make the process resume in the middle of something else. */
+static bool syscall_restartable(const struct process *process,
+                                const struct interrupt_frame *frame)
+{
+    uint8_t first = 0;
+    uint8_t second = 0;
+
+    if (process->space == NULL || frame->rip < 2)
+        return false;
+
+    if (!user_byte((const struct uspace *)process->space, frame->rip - 2,
+                   &first))
+        return false;
+
+    if (!user_byte((const struct uspace *)process->space, frame->rip - 1,
+                   &second))
+        return false;
+
+    return first == 0xCD && second == 0x80;
+}
+
+/* SYS_READ / SYS_READ_TIMEOUT.
+ *
+ * If data is queued the call returns it immediately (possibly a partial read).
+ * Otherwise the caller is placed on the keyboard wait queue, its RIP is rewound
+ * to the int 0x80 instruction and the scheduler runs somebody else.  A wake-up
+ * re-enters this function: an event wake reads the queued bytes, a timeout
+ * returns -SYS_EAGAIN, and a spurious wake simply blocks again. */
+static uint64_t sys_read_common(struct process *process,
+                                struct interrupt_frame *frame, bool timed)
 {
     uint64_t buffer = frame->rdi;
     uint64_t length = frame->rsi;
+    uint64_t milliseconds = timed ? frame->rdx : 0;
+    struct uspace *space = (struct uspace *)process->space;
+
+    if (length == 0)
+        return sys_return(frame, 0);
 
     if (length > SYS_IO_MAX)
         length = SYS_IO_MAX;
 
-    if (!uspace_user_range((const struct uspace *)process->space, buffer,
-                           length, true))
+    if (!uspace_user_range(space, buffer, length, true))
         return sys_return(frame, -SYS_EFAULT);
+
+    /* A timed wait that expired is reported by the re-entered syscall. */
+    if (process->wait_timed_out) {
+        process->wait_timed_out = false;
+        process->wait_deadline = 0;
+        keyboard_release_reader((int)process->pid);
+        return sys_return(frame, -SYS_EAGAIN);
+    }
+
+    if (!timed) {
+        process->wait_deadline = 0;
+        process->wait_timed_out = false;
+    }
+
+    uint64_t now = thread_now_ticks();
+    uint64_t deadline = process->wait_deadline;
+
+    if (deadline == 0 && timed && milliseconds > 0) {
+        uint32_t hz = pit_frequency();
+
+        if (hz == 0)
+            hz = 100;
+
+        if (milliseconds > 0xFFFFFFFFull)
+            milliseconds = 0xFFFFFFFFull;
+
+        uint64_t ticks = (milliseconds * hz + 999u) / 1000u;
+
+        if (ticks == 0)
+            ticks = 1;
+
+        deadline = now + ticks;
+
+        if (deadline < now)
+            deadline = (uint64_t)-1;
+
+        process->wait_deadline = deadline;
+    }
 
     size_t copied = keyboard_read_for((int)process->pid,
                                       (char *)(uintptr_t)buffer,
                                       (size_t)length);
 
-    return sys_return(frame, (int64_t)copied);
+    if (copied > 0) {
+        process->wait_deadline = 0;
+        process->wait_timed_out = false;
+        return sys_return(frame, (int64_t)copied);
+    }
+
+    /* A zero-millisecond timed read is a non-blocking probe. */
+    if (timed && milliseconds == 0 && process->wait_deadline == 0) {
+        keyboard_release_reader((int)process->pid);
+        return sys_return(frame, -SYS_EAGAIN);
+    }
+
+    if (deadline != 0 && deadline <= now) {
+        process->wait_deadline = 0;
+        keyboard_release_reader((int)process->pid);
+        return sys_return(frame, -SYS_EAGAIN);
+    }
+
+    if (!syscall_restartable(process, frame)) {
+        process->wait_deadline = 0;
+        keyboard_release_reader((int)process->pid);
+        return sys_return(frame, -SYS_EINVAL);
+    }
+
+    if (!thread_block_on_queue(keyboard_wait_queue(), deadline)) {
+        process->wait_deadline = 0;
+        keyboard_release_reader((int)process->pid);
+        return sys_return(frame, -SYS_EINVAL);
+    }
+
+    frame->rip -= 2;
+    frame->rax = timed ? SYS_READ_TIMEOUT : SYS_READ;
+    return thread_schedule_from_isr(frame, ISR_VECTOR_YIELD);
+}
+
+static uint64_t sys_read(struct process *process, struct interrupt_frame *frame)
+{
+    return sys_read_common(process, frame, false);
+}
+
+static uint64_t sys_read_timeout(struct process *process,
+                                 struct interrupt_frame *frame)
+{
+    return sys_read_common(process, frame, true);
 }
 
 /* SYS_HEAP_GROW: map `pages` more 4 KiB pages at the top of the caller's heap
@@ -212,6 +342,9 @@ uint64_t syscall_dispatch(struct interrupt_frame *frame)
 
     case SYS_READ:
         return sys_read(process, frame);
+
+    case SYS_READ_TIMEOUT:
+        return sys_read_timeout(process, frame);
 
     case SYS_GETPID:
         return sys_return(frame, (int64_t)process->pid);

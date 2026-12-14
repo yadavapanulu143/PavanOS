@@ -63,7 +63,9 @@ USER_PROGS  := hello getpid yield sleeper exiter faulter privtest kwrite \
 	fmulti fhold childsleep childfail spawntest waittest multichild \
 	orphantest reaptest \
 	malloctest calloctest realloctest heapstress heapfrag heapfail \
-	heapchild heapchurn
+	heapchild heapchurn \
+	blockread waitdemo multiwait readtimeout killwait inputstress \
+	schedwait orphanread
 USER_IMAGES := $(patsubst %,$(USER_BUILD)/%.pex,$(USER_PROGS))
 USER_GEN    := $(BUILD)/user_images.c
 
@@ -106,7 +108,7 @@ TEST_BIN    := $(BUILD)/tests
 	fault-iso verify-faults usb run-usb \
 	test test-host test-qemu disk disk-fresh run-disk clean
 .PHONY: verify-user verify-userfs verify-elf verify-process verify-libc \
-        verify-heap
+        verify-heap verify-blocking
 
 all: kernel
 
@@ -397,7 +399,7 @@ HOST_TESTS := $(TEST_BIN)/test_kb_translate $(TEST_BIN)/test_char_queue \
 	$(TEST_BIN)/test_fdtable $(TEST_BIN)/test_elf \
 	$(TEST_BIN)/test_ustring $(TEST_BIN)/test_umemory \
 	$(TEST_BIN)/test_uformat $(TEST_BIN)/test_ustdlib \
-	$(TEST_BIN)/test_uheap
+	$(TEST_BIN)/test_uheap $(TEST_BIN)/test_wait_queue
 
 test-host: $(HOST_TESTS)
 	@for test in $(HOST_TESTS); do echo "== $$test"; $$test || exit 1; done
@@ -454,12 +456,13 @@ $(TEST_BIN)/test_heap: tests/host/test_heap.c kernel/lib/heap.c
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
 
-$(TEST_BIN)/test_proc: tests/host/test_proc.c kernel/lib/proc.c kernel/lib/kstring.c
+$(TEST_BIN)/test_proc: tests/host/test_proc.c kernel/lib/proc.c \
+		kernel/lib/kstring.c kernel/lib/wait_queue.c
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
 
-$(TEST_BIN)/test_sched: tests/host/test_sched.c kernel/lib/sched.c kernel/lib/proc.c \
-	kernel/lib/kstring.c
+$(TEST_BIN)/test_sched: tests/host/test_sched.c kernel/lib/sched.c \
+		kernel/lib/proc.c kernel/lib/kstring.c kernel/lib/wait_queue.c
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
 
@@ -507,6 +510,11 @@ $(TEST_BIN)/test_uheap: tests/host/test_uheap.c $(USER_DIR)/lib/uheap.c \
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(USER_TEST_CFLAGS) $^ -o $@
 
+$(TEST_BIN)/test_wait_queue: tests/host/test_wait_queue.c \
+		kernel/lib/wait_queue.c
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
+
 $(TEST_BIN)/test_pit: tests/host/test_pit.c
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
@@ -530,6 +538,9 @@ verify-libc: $(ISO) $(LIBC_TEST_IMG)
 verify-heap: $(ISO)
 	python3 scripts/verify-heap.py $(ISO)
 
+verify-blocking: $(ISO)
+	python3 scripts/verify-blocking.py $(ISO)
+
 # Parent/child processes: SPAWN, WAIT, orphans and reaping.
 verify-process: $(ISO) $(PROCESS_TEST_IMG)
 	python3 scripts/verify-process.py $(ISO) $(PROCESS_TEST_IMG)
@@ -548,6 +559,7 @@ test-qemu: $(ISO) $(ELF_TEST_IMG) $(PROCESS_TEST_IMG) $(LIBC_TEST_IMG)
 	python3 scripts/verify-process.py $(ISO) $(PROCESS_TEST_IMG)
 	python3 scripts/verify-libc.py $(ISO) $(LIBC_TEST_IMG)
 	python3 scripts/verify-heap.py $(ISO)
+	python3 scripts/verify-blocking.py $(ISO)
 	$(MAKE) fault-iso
 	python3 scripts/verify-faults.py $(BUILD)/fault/pavanos.iso $(BUILD)/fault-pf/pavanos.iso
 

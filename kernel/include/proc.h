@@ -55,6 +55,8 @@ struct thread_start {
     void *arg;
 };
 
+struct wait_queue;
+
 struct process {
     struct thread_start start;
     uint32_t pid;
@@ -82,6 +84,11 @@ struct process {
     uint32_t parent_pid;      /* creator pid, 0 when orphaned                  */
     uint32_t wait_pid;        /* BLOCKED in WAIT: target pid or PROC_WAIT_ANY  */
     uint64_t wait_status_ptr; /* user address that receives the exit status    */
+    struct wait_queue *wait_queue; /* queue this process is blocked on, or NULL */
+    struct process *wait_next;     /* wait queue links                         */
+    struct process *wait_prev;
+    uint64_t wait_deadline;   /* timed read: absolute tick deadline, 0 = none  */
+    bool wait_timed_out;      /* the last timed read expired                   */
     bool resources_freed;     /* address space, fds and stack already returned */
     void *space;              /* struct uspace *                               */
 

@@ -36,6 +36,13 @@ long sys_read(char *buffer, unsigned long length)
     return syscall3(SYS_READ, (long)buffer, (long)length, 0);
 }
 
+long sys_read_timeout(char *buffer, unsigned long length,
+                      unsigned long milliseconds)
+{
+    return syscall3(SYS_READ_TIMEOUT, (long)buffer, (long)length,
+                    (long)milliseconds);
+}
+
 long sys_yield(void)
 {
     return syscall3(SYS_YIELD, 0, 0, 0);

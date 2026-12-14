@@ -22,6 +22,7 @@ make verify-elf     # ELF64 loader: RUN/EXEC, argv, malformed images, leaks
 make verify-process # parent/child: SPAWN, WAIT, orphans, zombies, leaks
 make verify-libc    # user library: strings, formatting, files, spawn, reboot
 make verify-heap    # user heap: malloc/calloc/realloc, fragmentation, KILL
+make verify-blocking # blocking SYS_READ, wait queues, timeouts, Ctrl+C
 make verify-faults  # fault injection (#BP, #PF) must panic and halt
 make run-disk       # interactive boot with a disk image
 make run-usb        # interactive boot with a USB stick (qemu-xhci)
@@ -65,11 +66,11 @@ kernel/fs/       block registry, vfs dispatch, pfs (disk), memfs (fallback),
 kernel/mm/       pmm (physical policy), vmm (paging), kheap, dma, uspace
                  (per-process address spaces)
 kernel/lib/      pure helpers: kstring, ascii, path, shell_parse, char_queue,
-                 memmap, physmap, vrange, heap, proc, sched, pci (config space),
-                 usb (descriptors), usb_msc (CBW/CSW/SCSI), uptr (user pointer
-                 arithmetic), user_image (PEXE header), elf (ELF64 validation
-                 and load plan), fdtable (per-process descriptors)
-                 (host-testable)
+                 memmap, physmap, vrange, heap, proc, sched, wait_queue,
+                 pci (config space), usb (descriptors), usb_msc (CBW/CSW/SCSI),
+                 uptr (user pointer arithmetic), user_image (PEXE header),
+                 elf (ELF64 validation and load plan), fdtable (per-process
+                 descriptors) (host-testable)
 kernel/shell/    shell.c (line editor), shell_cmds.c, shell_mem.c (MEM/MEMTEST),
                  shell_sched.c (TASKLIST/KILL/START/SCHED + built-in tasks),
                  shell_pci.c (PCI), shell_usb.c (USB/USBINFO/MOUNT),
@@ -155,6 +156,22 @@ scripts/         qemu_harness.py, mkuser.py (PEXE/ELF tables and malformed
   blocked waiter is never in the ready queue, and `SYS_WAIT` must re-check for
   a terminated child after the wake because the status is written by the
   waiter, not the exiting child.
+- Wait queues are intrusive: a process has one `wait_queue` link, so it can be
+  in exactly one queue. `wait_queue_add()` refuses a second membership,
+  `wait_queue_remove()` must work from the middle, and every path that frees a
+  PCB (`proc_clear()`, `sched_kill()`, `thread_finish()`) detaches it first.
+- `SYS_READ` blocks on `keyboard_waiters` when no byte is pending. The IRQ
+  wakes one waiter; a process that is not the console owner must not consume
+  keys. `SYS_READ_TIMEOUT` uses an absolute PIT deadline and returns
+  `-EAGAIN` when `sched_wake_sleepers()` marks `wait_timed_out`. Do not turn a
+  timeout back into a polling loop: `thread_block_on_queue()` is the only
+  blocking primitive.
+- `sched_wake()` clears `wake_tick` but keeps `wait_deadline`, so a spurious
+  wake can re-block with the original absolute deadline. A stale queue entry
+  (process no longer `PROC_BLOCKED`) must be skipped, never enqueued twice.
+- The console owner is `keyboard_console_owner()`; Ctrl+C kills it through
+  `thread_kill_from_irq()` and wakes the shell. A killed owner must not leave
+  a queue entry, a zombie or an address space behind.
 - User images: text is RX, data and stack are RW/NX, the page below the stack
   stays unmapped, and `user_setup()`/`user_setup_elf()` are the only places
   that build a ring 3 frame (`cs 0x23`, `ss 0x1b`, `rflags 0x202`,
@@ -221,6 +238,10 @@ scripts/         qemu_harness.py, mkuser.py (PEXE/ELF tables and malformed
   truncate, and there is no `fseek`: add `SYS_LSEEK`/`SYS_TRUNCATE` to the
   kernel before promising them, and never fake a seek by reopening (that
   truncates in `w` mode and loses the descriptor offset).
+- `getchar()` blocks in `SYS_READ`; `getchar_timeout(ms)` uses
+  `SYS_READ_TIMEOUT` and returns `-SYS_EAGAIN` on expiry. Both are in
+  `user/lib/stdio.c`; do not busy-wait or read the keyboard from a second
+  place.
 - Console output from the library is unbuffered on purpose: a ring 3 fault
   must not lose printed text, and `printf`, `puts` and the legacy `uputs`
   must stay in order. Do not add a static output buffer.
@@ -229,7 +250,7 @@ scripts/         qemu_harness.py, mkuser.py (PEXE/ELF tables and malformed
   `HOST_TESTS`. A new demo program goes in `USER_PROGS` (PEXE, no argv) or
   `ELF_PROGS` (ELF64, receives argv) and gets a check in the matching
   `scripts/verify-*.py` (`verify-libc.py` for the library, `verify-heap.py`
-  for the allocator).
+  for the allocator, `verify-blocking.py` for blocking and wait queues).
 
 ## Conventions
 

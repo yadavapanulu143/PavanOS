@@ -36,6 +36,7 @@ struct sched_stats {
     uint64_t preemptions;      /* slice expiries                       */
     uint64_t blocks;           /* blocking calls                       */
     uint64_t wakes;            /* sleepers made runnable               */
+    uint64_t timeouts;         /* timed wait queues that expired       */
     uint64_t kills;            /* processes terminated by request      */
     uint64_t reaps;            /* terminated processes reclaimed       */
     uint64_t idle_ticks;       /* ticks spent in the idle process      */
@@ -99,6 +100,13 @@ struct process *sched_waiter_for(const struct scheduler *sched,
 
 /* Make a blocked process runnable again (WAIT wake-up, not a timer wake). */
 void sched_wake(struct scheduler *sched, struct process *process);
+
+/* Wake the oldest blocked waiter on `queue`; false when the queue is empty or
+ * every entry was stale.  The event wake clears the timer deadline. */
+bool sched_wake_one(struct scheduler *sched, struct wait_queue *queue);
+
+/* Wake every blocked waiter on `queue`; returns how many were woken. */
+uint32_t sched_wake_all(struct scheduler *sched, struct wait_queue *queue);
 
 /* Asynchronous preemption is suppressed while the depth is non zero; a
  * voluntary yield is always honoured. */

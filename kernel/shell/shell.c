@@ -32,7 +32,7 @@ static bool read_line(char *buffer, size_t capacity)
         int c = keyboard_read_char();
 
         if (c < 0) {
-            __asm__ volatile("sti; hlt");
+            keyboard_wait_for_input();
             continue;
         }
 

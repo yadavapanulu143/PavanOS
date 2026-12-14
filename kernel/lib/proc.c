@@ -1,6 +1,7 @@
 #include <proc.h>
 
 #include <kstring.h>
+#include <wait_queue.h>
 
 static const char *const state_names[] = {
     "FREE", "READY", "RUNNING", "BLOCKED", "TERMINATED",
@@ -54,6 +55,9 @@ bool proc_name_valid(const char *name)
 
 static void proc_clear(struct process *process)
 {
+    if (process->wait_queue != NULL)
+        wait_queue_remove(process->wait_queue, process);
+
     memset(process, 0, sizeof(*process));
     process->state = PROC_FREE;
 }

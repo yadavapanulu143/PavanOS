@@ -603,7 +603,7 @@ static int prompt_yes_no(void)
         int c = keyboard_read_char();
 
         if (c < 0) {
-            __asm__ volatile("sti; hlt");
+            keyboard_wait_for_input();
             continue;
         }
 

@@ -1,6 +1,7 @@
 #include <sched.h>
 
 #include <kstring.h>
+#include <wait_queue.h>
 
 static uint32_t preempt_depth;
 
@@ -138,7 +139,19 @@ void sched_wake_sleepers(struct scheduler *sched, uint64_t now)
         if (p->wake_tick > now)
             continue;
 
+        /* A timed read is on a wait queue as well: detach it before the
+         * process becomes runnable so a later event cannot wake it twice. */
+        bool timed_out = p->wait_queue != NULL;
+
+        if (p->wait_queue != NULL)
+            wait_queue_remove(p->wait_queue, p);
+
         p->wake_tick = 0;
+        p->wait_timed_out = timed_out;
+
+        if (timed_out)
+            sched->stats.timeouts++;
+
         p->state = PROC_READY;
         p->slice_ticks = 0;
         sched_enqueue(sched, p);
@@ -252,6 +265,7 @@ int sched_block_ticks(struct scheduler *sched, uint64_t ticks, uint64_t now)
         return SCHED_OK;
 
     sched->current->wake_tick = now + ticks;
+    sched->current->wait_timed_out = false;
     sched->current->state = PROC_BLOCKED;
     return SCHED_OK;
 }
@@ -284,6 +298,13 @@ int sched_kill(struct scheduler *sched, uint32_t pid)
     victim->exit_code = PROC_KILL_STATUS;
     victim->wait_pid = 0;
     victim->wait_status_ptr = 0;
+
+    if (victim->wait_queue != NULL)
+        wait_queue_remove(victim->wait_queue, victim);
+
+    victim->wake_tick = 0;
+    victim->wait_deadline = 0;
+    victim->wait_timed_out = false;
 
     sched->stats.kills++;
     return SCHED_OK;
@@ -361,14 +382,65 @@ void sched_wake(struct scheduler *sched, struct process *process)
     if (sched == NULL || process == NULL)
         return;
 
+    if (process->wait_queue != NULL)
+        wait_queue_remove(process->wait_queue, process);
+
     process->wait_pid = 0;
     process->wait_status_ptr = 0;
     process->wake_tick = 0;
+    process->wait_timed_out = false;
+
+    /* An event that races with a timeout may find the process already
+     * runnable.  It must not be queued twice. */
+    if (process->state == PROC_READY || process->state == PROC_RUNNING)
+        return;
+
+    if (process->state != PROC_BLOCKED)
+        return;
+
     process->state = PROC_READY;
     process->slice_ticks = 0;
 
     sched_enqueue(sched, process);
     sched->stats.wakes++;
+}
+
+bool sched_wake_one(struct scheduler *sched, struct wait_queue *queue)
+{
+    if (sched == NULL || queue == NULL)
+        return false;
+
+    while (!wait_queue_empty(queue)) {
+        struct process *process = wait_queue_pop(queue);
+
+        if (process == NULL || process->state != PROC_BLOCKED)
+            continue;
+
+        sched_wake(sched, process);
+        return true;
+    }
+
+    return false;
+}
+
+uint32_t sched_wake_all(struct scheduler *sched, struct wait_queue *queue)
+{
+    if (sched == NULL || queue == NULL)
+        return 0;
+
+    uint32_t woken = 0;
+
+    while (!wait_queue_empty(queue)) {
+        struct process *process = wait_queue_pop(queue);
+
+        if (process == NULL || process->state != PROC_BLOCKED)
+            continue;
+
+        sched_wake(sched, process);
+        woken++;
+    }
+
+    return woken;
 }
 
 void sched_preempt_disable(void)

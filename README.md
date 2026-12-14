@@ -4,7 +4,7 @@ An independent x86-64 operating system with its own kernel, its own persistent
 file system and a Windows CMD-style command shell. No GUI: the system is
 text-only, using VGA text mode and a serial console for output.
 
-**Current milestone (14): user heap and dynamic memory allocation.**
+**Current milestone (15): blocking system calls and event-driven waiting.**
 GRUB loads the kernel through Multiboot 1 on BIOS and Multiboot 2
 on UEFI, the boot stub switches to 64-bit long mode with a 4 GiB identity map
 and a direct map, the kernel installs its own IDT, remaps the PIC, services the
@@ -40,6 +40,13 @@ allocator in the user library implements `malloc`, `free`, `calloc`, `realloc`
 and `aligned_alloc` on top of it. The seven `HEAP` demos exercise allocation,
 zeroing, resizing, fragmentation, coalescing, exhaustion and parent/child
 cleanup; `make verify-heap` checks them plus `KILL` and repeated-run reclamation.
+Milestone 15 turns `SYS_READ` into a blocking call and adds event-driven wait
+queues: a process sleeps on an intrusive FIFO and is woken by the keyboard IRQ,
+a timeout or its own exit, instead of polling. `SYS_READ_TIMEOUT` adds bounded
+waits, the shell uses the same primitive for its line editor, and the console
+owner is killed by the foreground interrupt (Ctrl+C) without leaving a waiter
+behind. `make verify-blocking` checks blocking, wake-up latency, idle CPU,
+timeouts, multiple waiters, KILL and orphan cleanup.
 The ATA disk and PavanFS from milestone 4, the xHCI driver and USB mass storage
 from milestone 7, the hybrid USB image from milestone 8 and the shell still run
 on top of it.
@@ -55,7 +62,7 @@ Memory: 255 MiB usable, 65407 pages of 4 KiB, 65053 free
 Paging: 4 KiB pages, 4 windows, NX enabled
 Heap: 68 KiB mapped, 68 KiB free
 Tasks: round-robin, 100 Hz timer, 3 tick slice
-User mode: ring 3, int 0x80, 70 user programs (34 PEXE, 36 ELF64), per-process page tables
+User mode: ring 3, int 0x80, 78 user programs (42 PEXE, 36 ELF64), per-process page tables
 Disk: ATA PIO QEMU HARDDISK, 32768 sectors (16384 KiB)
 Filesystem: PavanFS, 16370 KiB free of 16371 KiB
 C:\>
@@ -627,7 +634,7 @@ kernel.
 | `USB [rescan]` | Lists the xHCI controller, the attached devices and the volumes |
 | `USBINFO <n>` | Shows one device: descriptors, endpoints, storage statistics, controller registers |
 | `MOUNT [n]` | Lists the volumes, or mounts volume `n` as drive `C:` |
-| `VER` | Prints `PavanOS [Version 0.14.0]` |
+| `VER` | Prints `PavanOS [Version 0.15.0]` |
 | `EXIT` | Leaves the interpreter and idles the kernel |
 
 Error messages follow CMD: `The system cannot find the file specified.`,
@@ -653,6 +660,7 @@ make verify-elf       # ELF64 loader: RUN/EXEC, argv, malformed images, leaks
 make verify-process   # parent/child: SPAWN, WAIT, orphans, zombies, leaks
 make verify-libc      # user library: strings, formatting, files, spawn, reboot
 make verify-heap      # user heap: malloc/calloc/realloc, fragmentation, KILL, leaks
+make verify-blocking  # blocking SYS_READ, wait queues, timeouts, Ctrl+C, orphans
 make verify-usb       # xHCI + USB stick: enumeration, FORMAT, files, reboot, MOUNT
 make verify-faults    # fault-injection builds must report and halt, not reboot
 make usb-image        # build/pavanos-usb.img: hybrid MBR, GRUB BIOS + UEFI, FAT32
@@ -663,7 +671,7 @@ Writing the image to a stick and booting it: see **Live USB boot** below.
 
 | Target | Coverage |
 |---|---|
-| `test-host` | 18805 checks: keyboard translation, ring buffer, tokenizer (including `>`/`>>`), path resolution, memfs, block layer bounds/errors/partition slices/read-only devices, volume discovery and the Live USB read-only policy (ATA vs USB by bus provenance, MOUNT/FORMAT/direct-write refusal, byte-identical internal disk), PavanFS format/mount/file/dir/rename/move/disk-full/inode-exhaustion/corruption/persistence, memory map parsing (unsorted, padded, truncated, corrupt, >4 GiB, fallback), bitmap allocation (first fit, alignment, exhaustion, double free, largest run), virtual range allocation (coalescing, 2000-step randomised alloc/free), the heap (coalescing, growth, exhaustion, alignment, corruption detection, 4000-step randomised alloc/free), the process table (pid allocation and wraparound, every legal and illegal state transition, slot reuse, name rules, table exhaustion), the scheduler (FIFO queue, three-thread round robin with the fairness bound, slice accounting, sleepers waking on the right tick, blocking, killing queued and running tasks, zombie dedup, preemption lock) the PIT divisor arithmetic, PCI configuration addressing/BAR decoding, and USB descriptor parsing plus the mass storage CBW/CSW/SCSI command set, the user-space string/memory/formatter/conversion library (NULL handling, bounds, overlap, width/precision, truncation, tokenizer reentrancy), and the user heap allocator (splitting, coalescing, alignment, growth failure, invalid and double free, overflow, fragmentation) |
+| `test-host` | 18896 checks: keyboard translation, ring buffer, tokenizer (including `>`/`>>`), path resolution, memfs, block layer bounds/errors/partition slices/read-only devices, volume discovery and the Live USB read-only policy (ATA vs USB by bus provenance, MOUNT/FORMAT/direct-write refusal, byte-identical internal disk), PavanFS format/mount/file/dir/rename/move/disk-full/inode-exhaustion/corruption/persistence, memory map parsing (unsorted, padded, truncated, corrupt, >4 GiB, fallback), bitmap allocation (first fit, alignment, exhaustion, double free, largest run), virtual range allocation (coalescing, 2000-step randomised alloc/free), the heap (coalescing, growth, exhaustion, alignment, corruption detection, 4000-step randomised alloc/free), the process table (pid allocation and wraparound, every legal and illegal state transition, slot reuse, name rules, table exhaustion), the scheduler (FIFO queue, three-thread round robin with the fairness bound, slice accounting, sleepers waking on the right tick, blocking, wait-queue wake one/all, timeout versus event wake, killing queued and running tasks, zombie dedup, preemption lock), the intrusive wait queue (FIFO order, single membership, middle removal, destroy, stale entries), the PIT divisor arithmetic, PCI configuration addressing/BAR decoding, and USB descriptor parsing plus the mass storage CBW/CSW/SCSI command set, the user-space string/memory/formatter/conversion library (NULL handling, bounds, overlap, width/precision, truncation, tokenizer reentrancy), and the user heap allocator (splitting, coalescing, alignment, growth failure, invalid and double free, overflow, fragmentation) |
 | `verify` | Serial banner, VGA text buffer via `pmemsave`, screen dump, PS/2 controller |
 | `verify-keyboard` | QEMU `sendkey` scancodes replayed from the COM1 echo |
 | `verify-shell` | 31 checks against the in-memory backend: prompt, help, all commands, quoting, errors, `CLS` verified in the VGA buffer, `EXIT` |
@@ -673,8 +681,9 @@ Writing the image to a stick and booting it: see **Live USB boot** below.
 | `verify-user` | 37 checks: the boot line, `USERINFO` before and after a run, `RUN` listing and rejection, `SYS_WRITE`/`GETPID`/`YIELD`/`SLEEP`/`EXIT` from ring 3, page fault and `#GP` containment, `SYS_READ` from the keyboard, two live processes with distinct CR3 values, `TASKLIST` task types, `KILL`, and page counts that stay flat across repeated runs, faults and kills |
 | `verify-elf` | 22 checks: boot counts, `RUN` listing, ELF64 `argc`/`argv`, exit status, PavanFS I/O from ELF, a ring 3 fault, all nineteen malformed ELF fixtures, file-backed `EXEC` for ELF and PEXE, missing/directory errors, and flat page counts across repeated runs |
 | `verify-process` | 42 checks: boot counts, `SPAWN`/`WAIT`/`GETPPID`, the parent PID in `TASKLIST`, `WNOHANG`/blocking/wait-any, `ECHILD` and `EINVAL`, an ELF64 child with `argv`, three concurrent children, process-table exhaustion with every zombie reclaimed, an orphan that keeps running, file-backed `SPAWN` of PEXE and ELF, bad/missing programs, `KILL` of a blocked parent, and flat page counts |
-| `verify-libc` | 28 checks over two boots of one PavanFS image: boot counts (34 PEXE, 36 ELF64), the ten demo programs, `STRINGTEST`/`MEMTEST`/`FORMATTEST`, `ECHO` argv including a quoted argument, `CAT` content and errno text, `COUNT` line/word/byte counts, `COPY` plus `TYPE`/`DIRLIST` verification, `FILETEST`, `SPAWNDEMO` with PEXE and ELF64 children, usage exit statuses, flat page counts across three runs, `CHKDSK`, and reboot persistence |
+| `verify-libc` | 26 checks over two boots of one PavanFS image: boot counts (42 PEXE, 36 ELF64), the ten demo programs, `STRINGTEST`/`MEMTEST`/`FORMATTEST`, `ECHO` argv including a quoted argument, `CAT` content and errno text, `COUNT` line/word/byte counts, `COPY` plus `TYPE`/`DIRLIST` verification, `FILETEST`, `SPAWNDEMO` with PEXE and ELF64 children, usage exit statuses, flat page counts across three runs, `CHKDSK`, and reboot persistence |
 | `verify-heap` | 39 checks: boot counts, `RUN` listing, all seven `HEAP` demos, `HEAPCHILD` with four waited children plus one orphan, two concurrent `HEAPSTRESS` instances, live heap pages in `USERINFO`, `KILL` of an allocation loop, three repeated runs with flat page counts, and the existing PEXE/ELF64 demos |
+| `verify-blocking` | 41 checks: `VER`/`RUN` listing, `BLOCKREAD` blocks before input and wakes with bounded latency, partial reads, zero-length and invalid buffers, repeated reads, `MULTIWAIT` with two waiters and exclusive consumption, `READTIMEOUT` timeouts and event wake, `SCHED` blocks/wakes/timeouts and idle CPU, a child running while its parent is blocked, three `INPUTSTRESS` cycles, Ctrl+C killing a blocked heap holder, an orphaned blocked child, `KILL` of a blocked `WAIT` parent, existing PEXE/ELF64 input, and flat page counts |
 | `verify-userfs` | 27 checks over two boots of one PavanFS image: `FORMAT`, `FCREATE`, `FREAD`, `FAPPEND`, `FDIR`, `FSTAT`, `FREMOVE`, `FERRORS`, two concurrent `FMULTI` processes, `FHOLD` exiting with an open descriptor, `DEL` invalidating another process's handle, repeated runs leaving pages and blocks unchanged, `CHKDSK`, and reboot persistence |
 | `verify-usb` | 38 checks over four boots: xHCI detection, device enumeration, `USB`/`USBINFO` output, `FORMAT` on a stick, `PAVANFS1` superblock on the image, file create/read/copy, `CHKDSK`, reboot persistence, read-only session leaves the image byte-identical, `MOUNT` switching between the ATA disk and the stick, a controller with no device attached, and live mode keeping the internal ATA disk read-only while the stick owns `C:` |
 | `verify-faults` | `#BP` and `#PF` dumps with `CR2`, halting instead of rebooting |
@@ -700,7 +709,8 @@ kernel/
                 shell.h, shell_cmds.h, shell_parse.h, path.h, ascii.h,
                 block.h, ata.h, vfs.h, vfs_backend.h, pfs.h, memfs.h,
                 multiboot.h, memmap.h, physmap.h, pmm.h, vmm.h, vrange.h,
-                heap.h, kheap.h, dma.h, proc.h, sched.h, thread.h, pit.h,
+                heap.h, kheap.h, dma.h, proc.h, sched.h, wait_queue.h, thread.h,
+                pit.h,
                 pci.h, pci_io.h, xhci.h, usb.h, usb_core.h, usb_msc.h,
                 usb_storage.h, syscall.h, user.h, user_abi.h, user_fs.h,
                 user_exec.h, user_image.h, elf.h, uspace.h, uptr.h
@@ -723,8 +733,9 @@ kernel/
                 SPAWN, EXEC, USERINFO)
   lib/          console.c, kstring.c, ascii.c, path.c, shell_parse.c,
                 char_queue.c, memmap.c, physmap.c, vrange.c, heap.c, proc.c
-                (process table), sched.c (round-robin policy), pci.c (pure
-                config-space logic), usb.c (descriptors), usb_msc.c (BOT/SCSI
+                (process table), sched.c (round-robin policy), wait_queue.c
+                (intrusive FIFO), pci.c (pure config-space logic), usb.c
+                (descriptors), usb_msc.c (BOT/SCSI
                 encoding), uptr.c (user pointer arithmetic), user_image.c
                 (PEXE validation), elf.c (ELF64 validation and load plan)
 user/           user.ld, elf.ld, elf_start.S, runtime.h, runtime.c and the
@@ -732,7 +743,9 @@ user/           user.ld, elf.ld, elf_start.S, runtime.h, runtime.c and the
                 process demos CHILDSLEEP, CHILDFAIL, SPAWNTEST, WAITTEST,
                 MULTICHILD, ORPHANTEST, REAPTEST and the heap demos
                 MALLOCTEST, CALLOCTEST, REALLOCTEST, HEAPSTRESS, HEAPFRAG,
-                HEAPFAIL and HEAPCHILD
+                HEAPFAIL and HEAPCHILD, and the blocking demos BLOCKREAD,
+                WAITDEMO, MULTIWAIT, READTIMEOUT, KILLWAIT, INPUTSTRESS,
+                SCHEDWAIT and ORPHANREAD
   include/      public library headers: usys.h, ustring.h, umemory.h,
                 ustdio.h, ustdlib.h, uheap.h, ufile.h, uprocess.h,
                 ustart.h, uapp.h
@@ -744,7 +757,7 @@ tests/host/     test_kb_translate, test_char_queue, test_shell_parse,
                 test_physmap, test_vrange, test_heap, test_proc, test_sched,
                 test_pit, test_pci, test_usb, test_uptr, test_user_image,
                 test_elf, test_ustring, test_umemory, test_uformat,
-                test_ustdlib, test_uheap
+                test_ustdlib, test_uheap, test_wait_queue
 tests/data/     sample.txt, the file the library demos read and copy
 scripts/        qemu_harness.py, mkuser.py (PEXE and ELF tables, malformed
                 fixtures), mkfs_pfs.py (formatted images with files),
@@ -752,7 +765,7 @@ scripts/        qemu_harness.py, mkuser.py (PEXE and ELF tables, malformed
                 verify-disk.py, verify-memory.py, verify-sched.py,
                 verify-usb.py, verify-user.py, verify-elf.py,
                 verify-process.py, verify-libc.py, verify-heap.py,
-                verify-faults.py
+                verify-blocking.py, verify-faults.py
 ```
 
 ## Boot flow
@@ -1010,11 +1023,29 @@ process.
 | Number | Call | Arguments | Returns |
 |---|---|---|---|
 | 1 | `SYS_WRITE` | buffer, length | bytes written, or `-EFAULT` |
-| 2 | `SYS_READ` | buffer, length | bytes read, `0` when nothing is pending |
+| 2 | `SYS_READ` | buffer, length | bytes read; blocks until input |
 | 3 | `SYS_EXIT` | status | does not return |
 | 4 | `SYS_YIELD` | - | `0`, after the scheduler ran |
 | 5 | `SYS_SLEEP` | milliseconds | `0` after the delay |
 | 6 | `SYS_GETPID` | - | the caller's pid |
+| 7 | `SYS_OPEN` | path, flags | descriptor, or `-ENOENT` |
+| 8 | `SYS_READ_FILE` | - | `-ENOSYS` (reserved) |
+| 9 | `SYS_CLOSE` | descriptor | `0`, or `-EBADF` |
+| 10 | `SYS_FREAD` | fd, buffer, length | bytes read |
+| 11 | `SYS_FWRITE` | fd, buffer, length | bytes written |
+| 12 | `SYS_CREATE` | path | descriptor |
+| 13 | `SYS_DELETE` | path | `0` |
+| 14 | `SYS_STAT` | path, `user_stat *` | `0` |
+| 15 | `SYS_MKDIR` | path | `0` |
+| 16 | `SYS_OPENDIR` | path | directory descriptor |
+| 17 | `SYS_READDIR` | dirfd, `user_dirent *` | `1` entry, `0` end |
+| 18 | `SYS_CLOSEDIR` | dirfd | `0` |
+| 19 | `SYS_RMDIR` | path | `0` |
+| 20 | `SYS_SPAWN` | name/path, argv, argc | child pid |
+| 21 | `SYS_WAIT` | pid, status, flags | child pid, `0` (WNOHANG) |
+| 22 | `SYS_GETPPID` | - | parent pid, `0` if orphaned |
+| 23 | `SYS_HEAP_GROW` | pages | new heap size in pages |
+| 24 | `SYS_READ_TIMEOUT` | buffer, length, ms | bytes, `-EAGAIN` on timeout |
 
 `SYS_EXIT`, `SYS_YIELD`, `SYS_SLEEP` and the fault path return the scheduler's
 decision instead of a value: the saved interrupt frame *is* the process state,
@@ -1022,8 +1053,38 @@ and the return value is already stored in `frame->rax`.
 
 `SYS_READ` hands the console to the calling process until it exits
 (`keyboard_read_for()`), so keystrokes are not split between the shell's line
-editor and a running program. When the process is reaped the console returns to
-the shell.
+editor and a running program. If no byte is pending, the process blocks on the
+keyboard wait queue instead of polling; the IRQ wakes exactly one waiter and
+the console owner is the only process allowed to consume keys. `SYS_READ_TIMEOUT`
+takes the same path with an absolute PIT deadline and returns `-EAGAIN` when
+the deadline expires. When the process is reaped the console returns to the
+shell.
+
+### Wait queues
+
+`kernel/lib/wait_queue.c` is an intrusive FIFO: `struct process` owns one
+`wait_queue` link, so a process can be in at most one queue and no allocation
+is needed on the wake path. `wait_queue_add()` refuses a second membership,
+`wait_queue_remove()` unlinks from the middle, and `wait_queue_destroy()`
+detaches every member when a queue disappears.
+
+A blocked process is `PROC_BLOCKED`, not in the ready queue, with a
+`wake_tick` deadline (0 means no timeout) and a `wait_deadline` that survives a
+spurious wake for a retry. `sched_wake()` removes the process from its queue,
+clears `wake_tick`, keeps `wait_deadline`, and enqueues it as `PROC_READY`.
+`sched_wake_one()` skips stale entries that are no longer blocked, so a
+duplicate wake cannot enqueue a process twice. `sched_wake_sleepers()` marks a
+timed-out queue member with `wait_timed_out` and counts it in
+`sched.stats.timeouts`; the caller turns that into `-EAGAIN`.
+
+The keyboard driver owns `keyboard_waiters` and a single console owner
+(`console_reader`, -1 for the shell). `keyboard_read_for()` makes the caller
+the owner, copies any queued bytes, and otherwise blocks on the queue until
+the IRQ, a timeout or a kill removes it. Ctrl+C kills the owner through
+`thread_kill_from_irq()` (or just wakes the shell when the shell owns the
+console), and every exit path detaches the process from its queue before the
+PCB is released. `SCHED` reports `blocks`, `wakes` and `timeouts`, so a script
+can tell a blocked process from a busy loop.
 
 ### Fault isolation
 
@@ -1209,7 +1270,7 @@ then calls `SYS_EXIT`; `abort()` skips them and exits 134.
 | `<usys.h>` | raw `sys_*` wrappers (numbers and return values unchanged) |
 | `<ustring.h>` | `strlen`, `strnlen`, `strcmp`, `strncmp`, `strcasecmp`, `strncasecmp`, `strcpy`, `strncpy`, `strcat`, `strncat`, `strchr`, `strrchr`, `strstr`, `strtok_r` |
 | `<umemory.h>` | `memcpy`, `memmove`, `memset`, `memcmp`, `memchr` |
-| `<ustdio.h>` | `putchar`, `puts`, `printf`, `snprintf`, `vsnprintf`, `uvformat`, `getchar`, `ugets` |
+| `<ustdio.h>` | `putchar`, `puts`, `printf`, `snprintf`, `vsnprintf`, `uvformat`, `getchar`, `getchar_timeout`, `uread_timeout`, `ugets` |
 | `<ustdlib.h>` | `atoi`, `strtol`, `strtoul`, `itoa`, `utoa`, `abs`, `uerrstr`, `abort`, `malloc`, `free`, `calloc`, `realloc`, `aligned_alloc` |
 | `<uheap.h>` | `struct uheap`, `uheap_init`, `uheap_alloc`, `uheap_calloc`, `uheap_realloc`, `uheap_aligned_alloc`, `uheap_free`, `uheap_check` and the raw grow callback |
 | `<ufile.h>` | `FILE`, `fopen`, `fclose`, `fread`, `fwrite`, `fgetc`, `fputc`, `fgets`, `fputs`, `feof`, `ferror`, `clearerr`, `ftell`, `fflush`, `remove`, `mkdir`, `ustat`, `ufile_errno`, `opendir`, `readdir`, `closedir` |
@@ -1303,7 +1364,7 @@ over its own text, the kernel or another process's memory.
 
 ### Kernel interface
 
-`SYS_HEAP_GROW` (`rax = 21`, `rdi = pages`) appends `pages` 4 KiB pages to the
+`SYS_HEAP_GROW` (`rax = 23`, `rdi = pages`) appends `pages` 4 KiB pages to the
 calling process's heap and returns the new total page count. The kernel:
 
 - rejects `pages == 0`, `pages > USER_HEAP_MAX_PAGES` and any request that
@@ -1346,6 +1407,14 @@ and free-list links.
 `uheap_check()` walks the whole arena and the free list; the host test uses it
 after every phase.
 
+Console input from the library is blocking: `getchar()` and `ugets()` sleep in
+`SYS_READ` until a byte or line arrives, so they no longer spin with
+`SYS_YIELD`. `getchar_timeout(ms)` and `uread_timeout(buffer, length, ms)` use
+`SYS_READ_TIMEOUT` and return `-SYS_EAGAIN` when the PIT deadline expires; a
+zero timeout probes without blocking. All four functions go through the same
+per-process console ownership and wait queue, so a second reader stays blocked
+until the owner exits.
+
 ### API
 
 ```c
@@ -1381,6 +1450,22 @@ void *aligned_alloc(size_t alignment, size_t size);
 after each one, runs two `HEAPSTRESS` instances concurrently, inspects the live
 heap count in `USERINFO`, kills `HEAPCHURN`, repeats runs and re-runs an
 existing PEXE and ELF64 program.
+
+### Blocking demos
+
+| Program | What it shows |
+|---|---|
+| `BLOCKREAD` | one `ugets()` that sleeps until a line arrives, then prints it |
+| `WAITDEMO` | zero-length and invalid-buffer probes, then two blocking reads |
+| `MULTIWAIT` | two `BLOCKREAD` children; only the console owner consumes a line |
+| `READTIMEOUT` | two 300 ms timeouts, a key wake, then a normal line |
+| `KILLWAIT` | holds 64 KiB of heap while blocked, killed by Ctrl+C |
+| `INPUTSTRESS` | eight one-byte blocking reads and wake-ups |
+| `SCHEDWAIT` | a child runs while the parent is blocked on input |
+| `ORPHANREAD` | the parent exits while its blocked child keeps reading |
+
+`make verify-blocking` drives all eight plus `SPAWN`/`WAIT`/`KILL` paths and
+checks that the free page count is unchanged after every scenario.
 
 ### Limitations
 
@@ -1651,21 +1736,24 @@ window.
 - Page-table pages and heap pages are never returned to the PMM (the heap grows
   and keeps its pages), and at most 8 demand-paged regions and 64 free virtual
   ranges per window can exist at once.
-- User mode is one static image per process: no `fork`, no `execve` system
-  call, no `wait`, no signals, no shared memory and no threads inside a
-  process. Programs can be embedded (PEXE or ELF64) or loaded from `C:` with
-  the shell's `EXEC`; there is no dynamic linker, no shared library and no
-  loader for a running process.
+- User mode has no `fork`/`execve` pair: `SPAWN` starts a fresh image and
+  `WAIT` collects it, but there are no signals, no shared memory, no threads
+  inside a process and no `KILL` from ring 3. Programs can be embedded (PEXE or
+  ELF64) or loaded from `C:` with the shell's `EXEC`; there is no dynamic
+  linker, no shared library and no loader for a running process.
 - The user half is 512 GiB at a fixed base with a fixed layout: the
   program's `PT_LOAD` segments below the private data page, then one private
-  data page and a four page stack. There is no `brk`, no `mmap` and no way to
-  ask for more memory.
-- `SYS_READ` is polled, not blocking: a process that wants a whole line spins
-  with `SYS_YIELD`, and while a user process owns the console the shell's line
-  editor is locked out, so shell commands must wait for that process to exit.
+  data page, a four page stack and the 16 MiB heap window. There is no `brk`,
+  no `mmap`, no shared mapping and no way to choose a virtual address; the heap
+  grows upward only and never shrinks until the process exits.
+- `SYS_READ` blocks on a single keyboard wait queue; `SYS_READ_TIMEOUT` adds an
+  absolute PIT deadline with tick granularity (10 ms at 100 Hz). There is no
+  `poll`/`select`, no pipe or file wait queue, and only the console owner may
+  consume keys. Ctrl+C is the only foreground signal and it only terminates
+  the console owner.
 - Kernel threads still run in ring 0 with the kernel address space; only
-  processes created by `RUN` or `EXEC` are isolated, and there is no way for a
-  user process to create another one.
+  processes created by `RUN`, `EXEC` or `SPAWN` are isolated, and `SPAWN` can
+  only load an embedded or `C:` image, never an arbitrary in-memory one.
 - The process table is a fixed array of 64 slots, kernel stacks are a fixed
   16 KiB (four pages) and there is no guard page under a kernel stack - an
   overflow is detected after the fact by the canary at the bottom of the stack
@@ -1721,9 +1809,9 @@ window.
 
 ## Next milestone
 
-Milestone 14 is complete; the next milestone must be approved first. Natural
+Milestone 15 is complete; the next milestone must be approved first. Natural
 candidates: `SYS_LSEEK` and `SYS_TRUNCATE` to remove the file API limitations
-above, heap shrinking (`SYS_HEAP_SHRINK`) and a real `mmap`, a blocking
-`SYS_READ` with a wait queue, signals and a user `KILL`/`EXEC` pair, or
-partition-aware volumes (`mount 1` selecting `usb0p2` instead of the whole
-stick).
+above, heap shrinking (`SYS_HEAP_SHRINK`) and a real `mmap`, signals and a user
+`KILL`/`EXEC` pair, partition-aware volumes (`mount 1` selecting `usb0p2`
+instead of the whole stick), or a second wait queue for pipes and the file
+system.

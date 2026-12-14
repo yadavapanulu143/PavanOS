@@ -1,6 +1,7 @@
 /* Host tests for the round-robin scheduler policy (kernel/lib/sched.c). */
 
 #include <sched.h>
+#include <wait_queue.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -477,6 +478,141 @@ static void test_wait_wake(void)
     CHECK(!sched_remove_zombie(&sched, child));
 }
 
+static void block_on(struct wait_queue *queue, struct process *process)
+{
+    process->state = PROC_BLOCKED;
+    CHECK(wait_queue_add(queue, process));
+}
+
+static void test_queue_wake(void)
+{
+    struct proc_table table;
+    struct scheduler sched;
+    struct wait_queue queue;
+    struct process *a, *b, *c, *d;
+
+    proc_table_init(&table);
+    sched_reset(&sched, &table, SLICE);
+    wait_queue_init(&queue);
+
+    a = spawn(&table, "A");
+    b = spawn(&table, "B");
+    c = spawn(&table, "C");
+    d = spawn(&table, "D");
+    CHECK(a && b && c && d);
+
+    block_on(&queue, a);
+    block_on(&queue, b);
+    block_on(&queue, c);
+    CHECK(wait_queue_count(&queue) == 3);
+
+    CHECK(sched_wake_one(&sched, &queue));
+    CHECK(a->state == PROC_READY);
+    CHECK(!wait_queue_contains(&queue, a));
+    CHECK(sched_ready_count(&sched) == 1);
+
+    /* Waking an already runnable process must not queue it twice. */
+    sched_wake(&sched, a);
+    CHECK(sched_ready_count(&sched) == 1);
+
+    CHECK(sched_wake_one(&sched, &queue));
+    CHECK(b->state == PROC_READY);
+    CHECK(sched_ready_count(&sched) == 2);
+
+    CHECK(sched_wake_all(&sched, &queue) == 1);
+    CHECK(c->state == PROC_READY);
+    CHECK(wait_queue_empty(&queue));
+    CHECK(sched_ready_count(&sched) == 3);
+
+    /* A stale READY entry is skipped without waking it again. */
+    a->state = PROC_READY;
+    CHECK(wait_queue_add(&queue, a));
+    block_on(&queue, d);
+    CHECK(sched_wake_one(&sched, &queue));
+    CHECK(d->state == PROC_READY);
+    CHECK(wait_queue_empty(&queue));
+    CHECK(sched_ready_count(&sched) == 4);
+}
+
+static void test_queue_timeout(void)
+{
+    struct proc_table table;
+    struct scheduler sched;
+    struct wait_queue queue;
+    struct process *timed, *event, *sleeper;
+
+    proc_table_init(&table);
+    sched_reset(&sched, &table, SLICE);
+    wait_queue_init(&queue);
+
+    timed = spawn(&table, "TIMED");
+    event = spawn(&table, "EVENT");
+    sleeper = spawn(&table, "SLEEPER");
+    CHECK(timed && event && sleeper);
+
+    block_on(&queue, timed);
+    timed->wake_tick = 20;
+    timed->wait_deadline = 20;
+
+    block_on(&queue, event);
+    event->wake_tick = 30;
+    event->wait_deadline = 30;
+
+    /* A plain sleeper has no queue membership. */
+    sleeper->state = PROC_BLOCKED;
+    sleeper->wake_tick = 20;
+
+    sched_wake_sleepers(&sched, 19);
+    CHECK(timed->state == PROC_BLOCKED);
+    CHECK(event->state == PROC_BLOCKED);
+
+    sched_wake_sleepers(&sched, 20);
+    CHECK(timed->state == PROC_READY);
+    CHECK(timed->wait_timed_out);
+    CHECK(!wait_queue_contains(&queue, timed));
+    CHECK(sched.stats.timeouts == 1);
+
+    CHECK(event->state == PROC_BLOCKED);
+    CHECK(wait_queue_contains(&queue, event));
+
+    CHECK(sleeper->state == PROC_READY);
+    CHECK(!sleeper->wait_timed_out);
+    CHECK(sched.stats.timeouts == 1);
+
+    /* An event wake keeps the absolute deadline for a spurious re-block. */
+    sched_wake(&sched, event);
+    CHECK(event->state == PROC_READY);
+    CHECK(event->wake_tick == 0);
+    CHECK(event->wait_deadline == 30);
+    CHECK(!event->wait_timed_out);
+    CHECK(!wait_queue_contains(&queue, event));
+}
+
+static void test_kill_queued(void)
+{
+    struct proc_table table;
+    struct scheduler sched;
+    struct wait_queue queue;
+    struct process *victim;
+
+    proc_table_init(&table);
+    sched_reset(&sched, &table, SLICE);
+    wait_queue_init(&queue);
+
+    victim = spawn(&table, "VICTIM");
+    CHECK(victim != NULL);
+    block_on(&queue, victim);
+    victim->wake_tick = 50;
+    victim->wait_deadline = 50;
+
+    CHECK(sched_kill(&sched, victim->pid) == SCHED_OK);
+    CHECK(victim->state == PROC_TERMINATED);
+    CHECK(wait_queue_empty(&queue));
+    CHECK(victim->wait_queue == NULL);
+    CHECK(victim->wake_tick == 0);
+    CHECK(victim->wait_deadline == 0);
+}
+
 int main(void)
 {
     test_queue();
@@ -488,6 +624,9 @@ int main(void)
     test_preempt_lock();
     test_terminated_current();
     test_wait_wake();
+    test_queue_wake();
+    test_queue_timeout();
+    test_kill_queued();
 
     printf("%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

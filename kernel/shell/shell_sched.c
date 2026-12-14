@@ -317,6 +317,8 @@ int cmd_sched(struct shell_state *state, const struct shell_args *args)
     kprintf("  switches          %u (yields %u, preemptions %u, blocks %u)\n",
             (unsigned)stats->switches, (unsigned)stats->yields,
             (unsigned)stats->preemptions, (unsigned)stats->blocks);
+    kprintf("  timeouts          %u timed wait queue expiries\n",
+            (unsigned)stats->timeouts);
     kprintf("  tasks             live %u, ready %u, running %u, blocked %u, terminated %u\n",
             (unsigned)proc_live_count(table),
             (unsigned)proc_count_state(table, PROC_READY),

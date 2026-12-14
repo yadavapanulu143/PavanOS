@@ -72,6 +72,24 @@ void thread_yield(void);
 void thread_sleep(uint64_t ticks);
 void thread_exit(int status) __attribute__((noreturn));
 
+/* Block the calling thread on `queue`.  `deadline` is an absolute scheduler
+ * tick (0 = no timeout).  Returns false when the thread is not running or is
+ * already queued.  Callable with interrupts enabled: the queue insertion and
+ * the state change are atomic. */
+bool thread_block_on_queue(struct wait_queue *queue, uint64_t deadline);
+
+/* Wake one/all blocked waiters on `queue`.  Safe from interrupt context. */
+bool thread_wake_queue_one(struct wait_queue *queue);
+uint32_t thread_wake_queue_all(struct wait_queue *queue);
+void thread_wake_process(struct process *process);
+
+/* Current scheduler tick, for computing a timed-wait deadline. */
+uint64_t thread_now_ticks(void);
+
+/* Terminate a process without switching stacks.  Used by the keyboard IRQ for
+ * the foreground interrupt; the timer reaps a terminated current process. */
+int thread_kill_from_irq(uint32_t pid);
+
 /* Terminate a process by pid. Killing the caller never returns. */
 int thread_kill(uint32_t pid);
 

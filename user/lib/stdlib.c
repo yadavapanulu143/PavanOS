@@ -249,6 +249,7 @@ const char *uerrstr(long error)
     case SYS_ENOEXEC:      return "not an executable";
     case SYS_EBADF:        return "bad file descriptor";
     case SYS_ECHILD:       return "no such child process";
+    case SYS_EAGAIN:       return "resource temporarily unavailable";
     case SYS_ENOMEM:       return "out of memory";
     case SYS_EFAULT:       return "bad user pointer";
     case SYS_EEXIST:       return "already exists";

@@ -15,6 +15,7 @@
 #include <pmm.h>
 #include <user.h>
 #include <user_fs.h>
+#include <wait_queue.h>
 
 #define RFLAGS_IF 0x200ull
 
@@ -290,6 +291,99 @@ void thread_sleep(uint64_t ticks)
     __asm__ volatile("int $48" : : : "memory");
 }
 
+bool thread_block_on_queue(struct wait_queue *queue, uint64_t deadline)
+{
+    if (!scheduler_ready || sched.current == NULL || queue == NULL)
+        return false;
+
+    uint64_t flags = irq_save();
+    struct process *process = sched.current;
+    bool added = false;
+
+    if (process->state == PROC_RUNNING &&
+        wait_queue_add(queue, process)) {
+        process->wake_tick = deadline;
+        process->wait_deadline = deadline;
+        process->wait_timed_out = false;
+        process->state = PROC_BLOCKED;
+        process->slice_ticks = 0;
+        added = true;
+    }
+
+    irq_restore(flags);
+    return added;
+}
+
+bool thread_wake_queue_one(struct wait_queue *queue)
+{
+    if (!scheduler_ready)
+        return false;
+
+    uint64_t flags = irq_save();
+    bool woken = sched_wake_one(&sched, queue);
+
+    irq_restore(flags);
+    return woken;
+}
+
+uint32_t thread_wake_queue_all(struct wait_queue *queue)
+{
+    if (!scheduler_ready)
+        return 0;
+
+    uint64_t flags = irq_save();
+    uint32_t woken = sched_wake_all(&sched, queue);
+
+    irq_restore(flags);
+    return woken;
+}
+
+void thread_wake_process(struct process *process)
+{
+    if (!scheduler_ready || process == NULL)
+        return;
+
+    uint64_t flags = irq_save();
+
+    sched_wake(&sched, process);
+    irq_restore(flags);
+}
+
+uint64_t thread_now_ticks(void)
+{
+    return scheduler_ready ? sched.tick_count : 0;
+}
+
+int thread_kill_from_irq(uint32_t pid)
+{
+    if (!scheduler_ready)
+        return THREAD_ENOTREADY;
+
+    uint64_t flags = irq_save();
+    struct process *victim = proc_lookup(&procs, pid);
+    int rc = sched_kill(&sched, pid);
+
+    if (rc == SCHED_OK && victim != NULL) {
+        proc_orphan_children(&procs, victim->pid);
+        thread_deliver_exit(victim);
+    }
+
+    irq_restore(flags);
+
+    /* A terminated current process keeps running until the next timer tick
+     * switches away from it; the IRQ handler must not change stacks. */
+    switch (rc) {
+    case SCHED_OK:
+        return THREAD_OK;
+    case SCHED_ENOENT:
+        return THREAD_ENOENT;
+    case SCHED_EPERM:
+        return THREAD_EPERM;
+    default:
+        return THREAD_EINVAL;
+    }
+}
+
 void thread_exit(int status)
 {
     uint64_t flags = irq_save();
@@ -417,6 +511,13 @@ static void thread_finish(struct process *process, int status)
     process->exit_code = status;
     process->wait_pid = 0;
     process->wait_status_ptr = 0;
+
+    if (process->wait_queue != NULL)
+        wait_queue_remove(process->wait_queue, process);
+
+    process->wake_tick = 0;
+    process->wait_deadline = 0;
+    process->wait_timed_out = false;
 
     proc_orphan_children(&procs, process->pid);
     sched_add_zombie(&sched, process);

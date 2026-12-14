@@ -42,7 +42,7 @@ struct user_dirent {
 
 /* System call numbers (int 0x80, number in rax). */
 #define SYS_WRITE     1   /* rdi=buffer rsi=length -> bytes written      */
-#define SYS_READ      2   /* rdi=buffer rsi=length -> bytes read (0 none) */
+#define SYS_READ      2   /* rdi=buffer rsi=length -> bytes, blocks      */
 #define SYS_EXIT      3   /* rdi=status, never returns                    */
 #define SYS_YIELD     4   /* reschedule                                   */
 #define SYS_SLEEP     5   /* rdi=milliseconds -> 0                        */
@@ -64,9 +64,10 @@ struct user_dirent {
 #define SYS_WAIT      21  /* rdi=pid rsi=status* rdx=flags -> pid / 0     */
 #define SYS_GETPPID   22  /* -> parent pid, 0 when orphaned               */
 #define SYS_HEAP_GROW 23  /* rdi=pages -> new heap size in pages          */
+#define SYS_READ_TIMEOUT 24 /* rdi=buffer rsi=length rdx=ms -> bytes/EAGAIN */
 
 #define SYS_FS_LAST   SYS_RMDIR      /* last file system call             */
-#define SYS_MAX_NUMBER SYS_HEAP_GROW /* highest defined call              */
+#define SYS_MAX_NUMBER SYS_READ_TIMEOUT /* highest defined call           */
 
 /*
  * Per-process user heap.
@@ -94,6 +95,7 @@ struct user_dirent {
 #define SYS_ENOEXEC      8
 #define SYS_EBADF        9
 #define SYS_ECHILD      10
+#define SYS_EAGAIN      11
 #define SYS_ENOMEM      12
 #define SYS_EFAULT      14
 #define SYS_EEXIST      17

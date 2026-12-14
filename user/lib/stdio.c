@@ -76,18 +76,34 @@ int printf(const char *format, ...)
 int getchar(void)
 {
     char c;
+    long got = sys_read(&c, 1);
 
-    for (;;) {
-        long got = sys_read(&c, 1);
+    if (got == 1)
+        return (unsigned char)c;
 
-        if (got < 0)
-            return EOF;
+    return EOF;
+}
 
-        if (got == 1)
-            return (unsigned char)c;
+int getchar_timeout(unsigned long milliseconds)
+{
+    char c;
+    long got = sys_read_timeout(&c, 1, milliseconds);
 
-        sys_yield();
-    }
+    if (got == 1)
+        return (unsigned char)c;
+
+    if (got < 0)
+        return (int)got;
+
+    return EOF;
+}
+
+long uread_timeout(char *buffer, size_t length, unsigned long milliseconds)
+{
+    if (buffer == NULL || length == 0)
+        return -SYS_EINVAL;
+
+    return sys_read_timeout(buffer, (unsigned long)length, milliseconds);
 }
 
 long ugets(char *buffer, size_t size)

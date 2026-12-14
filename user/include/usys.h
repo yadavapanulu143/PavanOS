@@ -14,6 +14,8 @@
 
 long sys_write(const char *buffer, unsigned long length);
 long sys_read(char *buffer, unsigned long length);
+long sys_read_timeout(char *buffer, unsigned long length,
+                      unsigned long milliseconds);
 long sys_yield(void);
 long sys_sleep(unsigned long milliseconds);
 long sys_getpid(void);

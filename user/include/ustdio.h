@@ -31,8 +31,15 @@ int vsnprintf(char *buffer, size_t size, const char *format, va_list args);
 int snprintf(char *buffer, size_t size, const char *format, ...)
     __attribute__((format(printf, 3, 4)));
 
-/* Blocks (yielding) until a byte arrives; EOF on a syscall error. */
+/* Blocks until a byte arrives; EOF on a syscall error. */
 int getchar(void);
+
+/* Timed byte read: returns the byte, EOF on an error, or -SYS_EAGAIN when the
+ * timeout expires before any input arrives.  A zero timeout probes. */
+int getchar_timeout(unsigned long milliseconds);
+
+/* Timed read into a buffer: bytes read, or a negative SYS_* error. */
+long uread_timeout(char *buffer, size_t length, unsigned long milliseconds);
 
 /* Reads a line, strips the newline, NUL-terminates. Returns the length or a
  * negative SYS_* error. */
