@@ -17,7 +17,12 @@ long sys_read(char *buffer, unsigned long length);
 long sys_yield(void);
 long sys_sleep(unsigned long milliseconds);
 long sys_getpid(void);
+long sys_getppid(void);
 void sys_exit(int status) __attribute__((noreturn));
+
+/* Process management. */
+long sys_spawn(const char *program, const char *const *argv, long argc);
+long sys_waitpid(long pid, int *status, long flags);
 
 /* File system. */
 long sys_open(const char *path, long flags);

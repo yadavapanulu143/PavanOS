@@ -28,6 +28,8 @@ static uint32_t overflow_count;
 static void idle_main(void *arg);
 static void thread_return(void);
 static void thread_reap(void);
+static void thread_finish(struct process *process, int status);
+static void thread_deliver_exit(struct process *child);
 
 static void idle_main(void *arg)
 {
@@ -254,9 +256,7 @@ uint64_t thread_exit_current(struct interrupt_frame *frame, int status)
     if (!scheduler_ready || sched.current == NULL)
         return 0;
 
-    sched.current->state = PROC_TERMINATED;
-    sched.current->exit_code = status;
-    sched_add_zombie(&sched, sched.current);
+    thread_finish(sched.current, status);
 
     return thread_schedule_from_isr(frame, ISR_VECTOR_YIELD);
 }
@@ -294,11 +294,8 @@ void thread_exit(int status)
 {
     uint64_t flags = irq_save();
 
-    if (sched.current != NULL) {
-        sched.current->state = PROC_TERMINATED;
-        sched.current->exit_code = status;
-        sched_add_zombie(&sched, sched.current);
-    }
+    if (sched.current != NULL)
+        thread_finish(sched.current, status);
 
     irq_restore(flags);
 
@@ -313,10 +310,15 @@ int thread_kill(uint32_t pid)
     bool self = victim != NULL && victim == sched.current;
     int rc = sched_kill(&sched, pid);
 
+    if (rc == SCHED_OK && victim != NULL && !self) {
+        proc_orphan_children(&procs, victim->pid);
+        thread_deliver_exit(victim);
+    }
+
     irq_restore(flags);
 
     if (rc == SCHED_OK && self)
-        thread_exit(0);
+        thread_exit(PROC_KILL_STATUS);
 
     switch (rc) {
     case SCHED_OK:
@@ -383,6 +385,88 @@ const char *thread_status_string(int status)
     }
 }
 
+/* Return the address space, file descriptors and kernel stack exactly once.
+ * The PCB stays behind as a zombie until the parent waits for it. */
+static void thread_release_resources(struct process *process)
+{
+    if (process == NULL || process->resources_freed)
+        return;
+
+    if ((process->flags & PROC_FLAG_USER) != 0) {
+        keyboard_release_reader((int)process->pid);
+        user_fs_release(process);
+        user_release(process);
+    }
+
+    if (process->stack_base != 0 && process->stack_size != 0) {
+        pmm_free_pages((void *)(uintptr_t)process->stack_base,
+                       process->stack_size / PMM_PAGE_SIZE);
+        process->stack_base = 0;
+        process->stack_size = 0;
+    }
+
+    process->resources_freed = true;
+}
+
+/* Mark a process terminated, orphan its children and hand its status to a
+ * blocked parent. Safe from the exiting process itself: nothing here frees
+ * the stack the caller is standing on. */
+static void thread_finish(struct process *process, int status)
+{
+    process->state = PROC_TERMINATED;
+    process->exit_code = status;
+    process->wait_pid = 0;
+    process->wait_status_ptr = 0;
+
+    proc_orphan_children(&procs, process->pid);
+    sched_add_zombie(&sched, process);
+    thread_deliver_exit(process);
+}
+
+/* A blocked WAIT cannot resume in kernel mode: the saved frame is a ring 3
+ * frame, so the exiting child writes the result into it and wakes the parent.
+ * The child is then detached (parent_pid = 0) and released by the reaper. */
+static void thread_deliver_exit(struct process *child)
+{
+    struct process *waiter = sched_waiter_for(&sched, child);
+
+    if (waiter == NULL || waiter->rsp == 0)
+        return;
+
+    bool stored = true;
+
+    if (waiter->wait_status_ptr != 0)
+        stored = user_store_u32(waiter, waiter->wait_status_ptr,
+                                (uint32_t)child->exit_code);
+
+    struct interrupt_frame *frame =
+        (struct interrupt_frame *)(uintptr_t)waiter->rsp;
+
+    frame->rax = stored ? (uint64_t)child->pid
+                        : (uint64_t)(int64_t)-SYS_EFAULT;
+
+    child->parent_pid = 0;
+    sched_wake(&sched, waiter);
+}
+
+/* Reap one zombie from another process's context (a successful WAIT). */
+int thread_reap_child(struct process *child, int *status)
+{
+    if (child == NULL || child == sched.current ||
+        child->state != PROC_TERMINATED)
+        return -1;
+
+    if (status != NULL)
+        *status = child->exit_code;
+
+    thread_release_resources(child);
+    sched_remove_zombie(&sched, child);
+    proc_release(&procs, child);
+    sched.stats.reaps++;
+
+    return 0;
+}
+
 static void thread_reap(void)
 {
     for (uint32_t i = 0; i < sched.zombie_count;) {
@@ -393,18 +477,16 @@ static void thread_reap(void)
             continue;
         }
 
-        if ((zombie->flags & PROC_FLAG_USER) != 0) {
-            keyboard_release_reader((int)zombie->pid);
-            user_fs_release(zombie);
-            user_release(zombie);
+        thread_release_resources(zombie);
+
+        /* A live user-mode parent may still call WAIT, so the PCB stays. */
+        if (proc_parent_can_wait(&procs, zombie)) {
+            i++;
+            continue;
         }
 
-        if (zombie->stack_base != 0 && zombie->stack_size != 0)
-            pmm_free_pages((void *)(uintptr_t)zombie->stack_base,
-                           zombie->stack_size / PMM_PAGE_SIZE);
-
-        proc_release(&procs, zombie);
         sched_take_zombie(&sched, i);
+        proc_release(&procs, zombie);
         sched.stats.reaps++;
     }
 }

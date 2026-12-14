@@ -56,14 +56,16 @@ USER_CFLAGS := -m64 -std=gnu11 -O2 -g -ffreestanding -fno-pie -fno-pic \
 	-mgeneral-regs-only -Wall -Wextra -Werror -I$(USER_DIR) -Ikernel/include
 USER_PROGS  := hello getpid yield sleeper exiter faulter privtest kwrite \
 	isolate spin echo fcreate fread fappend fdir fstat fremove ferrors \
-	fmulti fhold
+	fmulti fhold childsleep childfail spawntest waittest multichild \
+	orphantest reaptest
 USER_IMAGES := $(patsubst %,$(USER_BUILD)/%.pex,$(USER_PROGS))
 USER_GEN    := $(BUILD)/user_images.c
 
 # Static ELF64 programs. The valid images exercise ring 3 and the syscall ABI;
 # the fixtures are deliberately malformed and must be rejected before any
 # user page is mapped.
-ELF_PROGS    := elfhello elfargs elfexit elfwrite elfread elffault
+ELF_PROGS    := elfhello elfargs elfexit elfwrite elfread elffault \
+        childsleepelf
 ELF_FIXTURES := elfbadmagic elfbadclass elfbaddata elfbadversion \
         elfbadarch elfbadtype elftruncated elfbadphdr elfbadentry \
         elfbadphnum elfbadphentsize elfbadehs elfwxe elfbadalign \
@@ -74,6 +76,7 @@ ELF_IMAGES   := $(patsubst %,$(ELF_BUILD)/%.elf,$(ELF_PROGS))
 ELF_FIXTURE_IMAGES := $(patsubst %,$(ELF_BUILD)/%.elf,$(ELF_FIXTURES))
 ELF_GEN      := $(BUILD)/elf_images.c
 ELF_TEST_IMG := $(BUILD)/elf-test.img
+PROCESS_TEST_IMG := $(BUILD)/process-test.img
 
 HOST_CC     ?= gcc
 HOST_CFLAGS := -std=gnu11 -O2 -Wall -Wextra -Werror -Ikernel/include
@@ -86,7 +89,7 @@ TEST_BIN    := $(BUILD)/tests
 	usb-image verify-usb-image run-usb-image \
 	fault-iso verify-faults usb run-usb \
 	test test-host test-qemu disk disk-fresh run-disk clean
-.PHONY: verify-user verify-userfs verify-elf
+.PHONY: verify-user verify-userfs verify-elf verify-process
 
 all: kernel
 
@@ -214,6 +217,13 @@ $(ELF_TEST_IMG): $(ELF_IMAGES) $(ELF_FIXTURE_IMAGES) \
 	ELFARGS.ELF=$(ELF_BUILD)/elfargs.elf \
 	ELFINVALID.ELF=$(ELF_BUILD)/elfbadarch.elf \
 	HELLO.PEX=$(USER_BUILD)/hello.pex
+
+$(PROCESS_TEST_IMG): $(USER_BUILD)/childsleep.pex $(ELF_BUILD)/elfargs.elf \
+	kernel/include/version.h scripts/mkfs_pfs.py
+	@python3 scripts/mkfs_pfs.py $@ 32768 \
+	CHILDSLEEP.PEX=$(USER_BUILD)/childsleep.pex \
+	ELFARGS.ELF=$(ELF_BUILD)/elfargs.elf \
+	BADEXEC.TXT=kernel/include/version.h
 
 
 
@@ -449,7 +459,11 @@ $(TEST_BIN)/test_usb: tests/host/test_usb.c kernel/lib/usb.c kernel/lib/usb_msc.
 verify-elf: $(ISO) $(ELF_TEST_IMG)
 	python3 scripts/verify-elf.py $(ISO) $(ELF_TEST_IMG)
 
-test-qemu: $(ISO) $(ELF_TEST_IMG)
+# Parent/child processes: SPAWN, WAIT, orphans and reaping.
+verify-process: $(ISO) $(PROCESS_TEST_IMG)
+	python3 scripts/verify-process.py $(ISO) $(PROCESS_TEST_IMG)
+
+test-qemu: $(ISO) $(ELF_TEST_IMG) $(PROCESS_TEST_IMG)
 	python3 scripts/verify-boot.py $(ISO)
 	python3 scripts/verify-keyboard.py $(ISO)
 	python3 scripts/verify-shell.py $(ISO)
@@ -460,6 +474,7 @@ test-qemu: $(ISO) $(ELF_TEST_IMG)
 	python3 scripts/verify-user.py $(ISO)
 	python3 scripts/verify-userfs.py $(ISO)
 	python3 scripts/verify-elf.py $(ISO) $(ELF_TEST_IMG)
+	python3 scripts/verify-process.py $(ISO) $(PROCESS_TEST_IMG)
 	$(MAKE) fault-iso
 	python3 scripts/verify-faults.py $(BUILD)/fault/pavanos.iso $(BUILD)/fault-pf/pavanos.iso
 

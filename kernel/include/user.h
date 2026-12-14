@@ -72,6 +72,10 @@ int user_setup_elf(struct process *process, const void *image, uint64_t size,
 /* Release the address space of a terminated process (called by the reaper). */
 void user_release(struct process *process);
 
+/* Copy one 32-bit value into a user address (the parent of a blocked WAIT
+ * receives the child's exit status this way). */
+bool user_store_u32(const struct process *process, uint64_t uptr, uint32_t value);
+
 /* Apply the address space of the process that is about to run. */
 void user_switch_to(struct process *process);
 

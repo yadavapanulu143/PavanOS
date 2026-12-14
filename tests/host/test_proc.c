@@ -186,6 +186,62 @@ static void test_lifecycle(void)
     CHECK(proc_release(&table, p) == PROC_EBADSTATE);
 }
 
+static void test_children(void)
+{
+    struct proc_table table;
+
+    proc_table_init(&table);
+
+    struct process *parent = proc_create(&table, "PARENT", PROC_FLAG_USER);
+    struct process *a = proc_create(&table, "A", PROC_FLAG_USER);
+    struct process *b = proc_create(&table, "B", PROC_FLAG_USER);
+
+    CHECK(proc_child_count(&table, parent->pid) == 0);
+    CHECK(proc_find_child(&table, parent->pid, PROC_WAIT_ANY, false) == NULL);
+
+    a->parent_pid = parent->pid;
+    b->parent_pid = parent->pid;
+
+    CHECK(proc_child_count(&table, parent->pid) == 2);
+    CHECK(proc_find_child(&table, parent->pid, a->pid, false) == a);
+    CHECK(proc_find_child(&table, parent->pid, b->pid, false) == b);
+    CHECK(proc_find_child(&table, parent->pid, PROC_WAIT_ANY, false) == a);
+    CHECK(proc_find_child(&table, parent->pid, 999, false) == NULL);
+    CHECK(proc_find_child(&table, 999, PROC_WAIT_ANY, false) == NULL);
+    CHECK(proc_find_child(&table, 0, PROC_WAIT_ANY, false) == NULL);
+
+    /* Only a terminated child satisfies WAIT. */
+    CHECK(proc_find_child(&table, parent->pid, PROC_WAIT_ANY, true) == NULL);
+    CHECK(proc_set_state(&table, a, PROC_TERMINATED) == PROC_OK);
+    CHECK(proc_find_child(&table, parent->pid, PROC_WAIT_ANY, true) == a);
+    CHECK(proc_find_child(&table, parent->pid, b->pid, true) == NULL);
+
+    /* A kernel thread never waits, so it cannot keep a zombie. */
+    CHECK(proc_parent_can_wait(&table, a));
+    parent->flags &= ~(uint32_t)PROC_FLAG_USER;
+    CHECK(!proc_parent_can_wait(&table, a));
+    parent->flags |= PROC_FLAG_USER;
+
+    /* Neither can a parent that already died. */
+    parent->state = PROC_TERMINATED;
+    CHECK(!proc_parent_can_wait(&table, a));
+    parent->state = PROC_RUNNING;
+
+    /* Orphaning detaches every child, including the zombie. */
+    CHECK(proc_orphan_children(&table, parent->pid) == 2);
+    CHECK(a->parent_pid == 0 && b->parent_pid == 0);
+    CHECK(proc_child_count(&table, parent->pid) == 0);
+    CHECK(proc_orphan_children(&table, 0) == 0);
+
+    /* Releasing a slot resets the new bookkeeping fields. */
+    a->wait_pid = PROC_WAIT_ANY;
+    a->wait_status_ptr = 0x1234;
+    a->resources_freed = true;
+    CHECK(proc_release(&table, a) == PROC_OK);
+    CHECK(a->wait_pid == 0 && a->wait_status_ptr == 0);
+    CHECK(!a->resources_freed && a->parent_pid == 0);
+}
+
 static void test_names(void)
 {
     CHECK(strcmp(proc_state_name(PROC_FREE), "FREE") == 0);
@@ -208,6 +264,7 @@ int main(void)
     test_pid_wraparound();
     test_transitions();
     test_lifecycle();
+    test_children();
     test_names();
 
     printf("%d checks, %d failures\n", checks, failures);

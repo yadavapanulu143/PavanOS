@@ -996,6 +996,7 @@ const struct shell_command shell_commands[] = {
     { "REN",    "oldname newname", "Renames a file.", cmd_ren },
     { "RUN",    "<program>",      "Starts a user program in ring 3.", cmd_run },
     { "SCHED",  "",               "Displays scheduler statistics.", cmd_sched },
+    { "SPAWN",  "<program|path> [args...]", "Starts a user program and returns its PID.", cmd_spawn },
     { "START",  "[task]",         "Starts a kernel task, or lists the task names.", cmd_start },
     { "TASKLIST", "",             "Displays the running tasks.", cmd_tasklist },
     { "TYPE",   "[drive:][path]name", "Displays the contents of a text file.", cmd_type },

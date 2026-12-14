@@ -54,23 +54,8 @@ bool proc_name_valid(const char *name)
 
 static void proc_clear(struct process *process)
 {
+    memset(process, 0, sizeof(*process));
     process->state = PROC_FREE;
-    process->pid = 0;
-    process->flags = 0;
-    process->name[0] = '\0';
-    process->stack_base = 0;
-    process->stack_size = 0;
-    process->rsp = 0;
-    process->wake_tick = 0;
-    process->cpu_ticks = 0;
-    process->switches = 0;
-    process->slice_ticks = 0;
-    process->entry_align = 0;
-    process->exit_code = 0;
-    process->start.entry = NULL;
-    process->start.arg = NULL;
-    memset(&process->fds, 0, sizeof(process->fds));
-    process->next = NULL;
 }
 
 static struct process *free_slot(struct proc_table *table)
@@ -270,4 +255,88 @@ uint32_t proc_count_state(const struct proc_table *table, enum proc_state state)
 uint32_t proc_live_count(const struct proc_table *table)
 {
     return table != NULL ? table->live : 0;
+}
+
+struct process *proc_find_child(struct proc_table *table, uint32_t parent_pid,
+                                uint32_t pid, bool terminated_only)
+{
+    if (table == NULL || parent_pid == 0)
+        return NULL;
+
+    for (uint32_t i = 0; i < PROC_MAX; i++) {
+        struct process *process = &table->slots[i];
+
+        if (process->state == PROC_FREE)
+            continue;
+
+        if (process->parent_pid != parent_pid)
+            continue;
+
+        if (pid != PROC_WAIT_ANY && process->pid != pid)
+            continue;
+
+        if (terminated_only && process->state != PROC_TERMINATED)
+            continue;
+
+        return process;
+    }
+
+    return NULL;
+}
+
+uint32_t proc_child_count(const struct proc_table *table, uint32_t parent_pid)
+{
+    uint32_t count = 0;
+
+    if (table == NULL || parent_pid == 0)
+        return 0;
+
+    for (uint32_t i = 0; i < PROC_MAX; i++) {
+        const struct process *process = &table->slots[i];
+
+        if (process->state != PROC_FREE && process->parent_pid == parent_pid)
+            count++;
+    }
+
+    return count;
+}
+
+uint32_t proc_orphan_children(struct proc_table *table, uint32_t parent_pid)
+{
+    uint32_t count = 0;
+
+    if (table == NULL || parent_pid == 0)
+        return 0;
+
+    for (uint32_t i = 0; i < PROC_MAX; i++) {
+        struct process *process = &table->slots[i];
+
+        if (process->state == PROC_FREE)
+            continue;
+
+        if (process->parent_pid != parent_pid)
+            continue;
+
+        process->parent_pid = 0;
+        count++;
+    }
+
+    return count;
+}
+
+bool proc_parent_can_wait(struct proc_table *table,
+                          const struct process *child)
+{
+    if (table == NULL || child == NULL || child->parent_pid == 0)
+        return false;
+
+    struct process *parent = proc_lookup(table, child->parent_pid);
+
+    if (parent == NULL || parent == child)
+        return false;
+
+    if ((parent->flags & PROC_FLAG_USER) == 0)
+        return false;
+
+    return parent->state != PROC_TERMINATED;
 }

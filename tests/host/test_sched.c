@@ -425,6 +425,58 @@ static void test_terminated_current(void)
     CHECK(sched.zombie_count == 1);
 }
 
+static void test_wait_wake(void)
+{
+    struct proc_table table;
+    struct scheduler sched;
+    struct process *parent, *child;
+
+    proc_table_init(&table);
+    sched_reset(&sched, &table, SLICE);
+
+    parent = proc_create(&table, "PARENT", PROC_FLAG_USER);
+    child = proc_create(&table, "CHILD", PROC_FLAG_USER);
+    child->parent_pid = parent->pid;
+
+    CHECK(sched_waiter_for(&sched, child) == NULL);
+
+    parent->state = PROC_BLOCKED;
+    parent->wait_pid = child->pid;
+    CHECK(sched_waiter_for(&sched, child) == parent);
+
+    parent->wait_pid = PROC_WAIT_ANY;
+    CHECK(sched_waiter_for(&sched, child) == parent);
+
+    parent->wait_pid = child->pid + 1;
+    CHECK(sched_waiter_for(&sched, child) == NULL);
+
+    /* A sleeper (wait_pid 0) is not waiting for a child. */
+    parent->wait_pid = 0;
+    CHECK(sched_waiter_for(&sched, child) == NULL);
+
+    child->parent_pid = 0;
+    CHECK(sched_waiter_for(&sched, child) == NULL);
+    child->parent_pid = parent->pid;
+
+    /* Waking clears the wait state and queues the parent once. */
+    parent->wait_pid = child->pid;
+    parent->wait_status_ptr = 0x1234;
+    sched_wake(&sched, parent);
+    CHECK(parent->state == PROC_READY);
+    CHECK(parent->wait_pid == 0 && parent->wait_status_ptr == 0);
+    CHECK(sched_ready_count(&sched) == 1);
+    sched_wake(&sched, parent);
+    CHECK(sched_ready_count(&sched) == 1);
+
+    /* A delivered zombie can be removed from the queue. */
+    child->state = PROC_TERMINATED;
+    sched_add_zombie(&sched, child);
+    CHECK(sched.zombie_count == 1);
+    CHECK(sched_remove_zombie(&sched, child));
+    CHECK(sched.zombie_count == 0);
+    CHECK(!sched_remove_zombie(&sched, child));
+}
+
 int main(void)
 {
     test_queue();
@@ -435,6 +487,7 @@ int main(void)
     test_zombies();
     test_preempt_lock();
     test_terminated_current();
+    test_wait_wake();
 
     printf("%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

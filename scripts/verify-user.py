@@ -252,8 +252,10 @@ def main() -> int:
                      if re.match(r"^SPIN\s+\d+\s+[A-Z]+\s+", l)]
         kernel_rows = [l for l in chunk.splitlines()
                        if re.match(r"^(KERNEL|IDLE)\s+\d+\s+[A-Z]+\s+", l)]
+
         def task_type(line: str) -> str:
-            return line.rstrip().rstrip("*").rstrip().split()[-1]
+            match = re.search(r"\s(kernel|user)\s+\d+\s*\*?$", line)
+            return match.group(1) if match else "?"
 
         check("TASKLIST marks SPIN as a user task",
               len(user_rows) == 2 and all(task_type(l) == "user"
@@ -263,6 +265,10 @@ def main() -> int:
               len(kernel_rows) >= 2
               and all(task_type(l) == "kernel" for l in kernel_rows),
               str([l[-24:] for l in kernel_rows]))
+        check("TASKLIST gives user processes a parent PID",
+              len(user_rows) == 2
+              and all(re.search(r"\suser\s+\d+\s*\*?$", l) for l in user_rows),
+              str([l[-24:] for l in user_rows]))
 
         # --- KILL releases the address space ------------------------------
         before = free_pages(session)

@@ -18,6 +18,8 @@
 #include <keyboard.h>
 #include <pit.h>
 #include <thread.h>
+#include <user.h>
+#include <user_exec.h>
 #include <user_fs.h>
 #include <uspace.h>
 
@@ -86,6 +88,72 @@ static uint64_t sys_sleep(struct interrupt_frame *frame)
     return thread_schedule_from_isr(frame, ISR_VECTOR_YIELD);
 }
 
+/* SYS_WAIT: collect one terminated child. The parent blocks with wait_pid
+ * set; the exiting child writes the pid and status into the blocked frame
+ * (see thread_deliver_exit) and wakes it. */
+static uint64_t sys_wait(struct process *process, struct interrupt_frame *frame)
+{
+    int64_t pid = (int64_t)frame->rdi;
+    uint64_t status_ptr = frame->rsi;
+    uint64_t flags = frame->rdx;
+
+    if ((flags & ~(uint64_t)USER_WNOHANG) != 0)
+        return sys_return(frame, -SYS_EINVAL);
+
+    if (pid != USER_WAIT_ANY && (pid <= 0 || pid > 0xFFFFFFFFll))
+        return sys_return(frame, -SYS_EINVAL);
+
+    if (status_ptr != 0 &&
+        !uspace_user_range((const struct uspace *)process->space, status_ptr,
+                           sizeof(uint32_t), true))
+        return sys_return(frame, -SYS_EFAULT);
+
+    uint32_t target = pid == USER_WAIT_ANY ? PROC_WAIT_ANY : (uint32_t)pid;
+    struct proc_table *table = thread_table();
+
+    for (;;) {
+        struct process *child =
+            proc_find_child(table, process->pid, target, true);
+
+        if (child != NULL) {
+            uint32_t child_pid = child->pid;
+            int status = 0;
+
+            if (thread_reap_child(child, &status) != 0)
+                return sys_return(frame, -SYS_ECHILD);
+
+            if (status_ptr != 0 &&
+                !user_store_u32(process, status_ptr, (uint32_t)status))
+                return sys_return(frame, -SYS_EFAULT);
+
+            return sys_return(frame, (int64_t)child_pid);
+        }
+
+        if (proc_find_child(table, process->pid, target, false) == NULL)
+            return sys_return(frame, -SYS_ECHILD);
+
+        if ((flags & USER_WNOHANG) != 0)
+            return sys_return(frame, 0);
+
+        process->wait_pid = target;
+        process->wait_status_ptr = status_ptr;
+        process->state = PROC_BLOCKED;
+        process->wake_tick = 0;
+        frame->rax = 0;
+
+        uint64_t next = thread_schedule_from_isr(frame, ISR_VECTOR_YIELD);
+
+        if (next != 0)
+            return next;
+
+        /* Nothing else could run: undo the block instead of spinning. */
+        process->wait_pid = 0;
+        process->wait_status_ptr = 0;
+        process->state = PROC_RUNNING;
+        return sys_return(frame, -SYS_EINVAL);
+    }
+}
+
 uint64_t syscall_dispatch(struct interrupt_frame *frame)
 {
     struct process *process = thread_current();
@@ -96,7 +164,7 @@ uint64_t syscall_dispatch(struct interrupt_frame *frame)
 
     /* File system calls share one dispatcher so the descriptor checks and the
      * user-pointer rules live in a single place. */
-    if (frame->rax >= SYS_OPEN && frame->rax <= SYS_MAX_NUMBER)
+    if (frame->rax >= SYS_OPEN && frame->rax <= SYS_FS_LAST)
         return sys_return(frame, user_fs_dispatch(process, frame->rax,
                                                   frame->rdi, frame->rsi,
                                                   frame->rdx));
@@ -110,6 +178,16 @@ uint64_t syscall_dispatch(struct interrupt_frame *frame)
 
     case SYS_GETPID:
         return sys_return(frame, (int64_t)process->pid);
+
+    case SYS_GETPPID:
+        return sys_return(frame, (int64_t)process->parent_pid);
+
+    case SYS_SPAWN:
+        return sys_return(frame, user_exec_dispatch(process, frame->rdi,
+                                                    frame->rsi, frame->rdx));
+
+    case SYS_WAIT:
+        return sys_wait(process, frame);
 
     case SYS_YIELD:
         frame->rax = 0;

@@ -29,6 +29,12 @@
 #define PROC_PID_IDLE   0u
 #define PROC_PID_KERNEL 1u
 
+/* wait_pid sentinel for "any child". */
+#define PROC_WAIT_ANY 0xFFFFFFFFu
+
+/* Exit status reported for a process terminated by KILL (128 + SIGKILL). */
+#define PROC_KILL_STATUS 137
+
 enum proc_state {
     PROC_FREE = 0,     /* slot unused                       */
     PROC_READY,        /* runnable, waiting for the CPU     */
@@ -72,7 +78,10 @@ struct process {
     uint64_t user_image_size; /* flat image size in bytes                      */
     uint64_t user_stack_top;
     uint64_t user_pages;      /* user pages owned (image, data, stack)         */
-    uint32_t parent_pid;
+    uint32_t parent_pid;      /* creator pid, 0 when orphaned                  */
+    uint32_t wait_pid;        /* BLOCKED in WAIT: target pid or PROC_WAIT_ANY  */
+    uint64_t wait_status_ptr; /* user address that receives the exit status    */
+    bool resources_freed;     /* address space, fds and stack already returned */
     void *space;              /* struct uspace *                               */
 
     struct fd_table fds;      /* ring 3 file and directory handles             */
@@ -121,5 +130,21 @@ uint32_t proc_count_state(const struct proc_table *table, enum proc_state state)
 uint32_t proc_live_count(const struct proc_table *table);
 const char *proc_state_name(enum proc_state state);
 bool proc_name_valid(const char *name);
+
+/* Parent-child bookkeeping. `pid` may be PROC_WAIT_ANY to match any child.
+ * proc_find_child() returns the first matching live child, optionally only a
+ * terminated (zombie) one. */
+struct process *proc_find_child(struct proc_table *table, uint32_t parent_pid,
+                                uint32_t pid, bool terminated_only);
+uint32_t proc_child_count(const struct proc_table *table, uint32_t parent_pid);
+
+/* Orphan every live child of `parent_pid` (parent_pid := 0) and return how
+ * many were changed. Orphans are reaped by the kernel when they exit. */
+uint32_t proc_orphan_children(struct proc_table *table, uint32_t parent_pid);
+
+/* True when the child has a live user-mode parent that could still call
+ * WAIT. Kernel threads and dead parents never wait. */
+bool proc_parent_can_wait(struct proc_table *table,
+                          const struct process *child);
 
 #endif

@@ -90,6 +90,15 @@ int sched_block_ticks(struct scheduler *sched, uint64_t ticks, uint64_t now);
 int sched_kill(struct scheduler *sched, uint32_t pid);
 void sched_add_zombie(struct scheduler *sched, struct process *process);
 struct process *sched_take_zombie(struct scheduler *sched, uint32_t index);
+bool sched_remove_zombie(struct scheduler *sched, struct process *process);
+
+/* The blocked parent waiting for `child` (specific pid or any child), or
+ * NULL. Used by the exit path to hand the result to a blocked WAIT. */
+struct process *sched_waiter_for(const struct scheduler *sched,
+                                 const struct process *child);
+
+/* Make a blocked process runnable again (WAIT wake-up, not a timer wake). */
+void sched_wake(struct scheduler *sched, struct process *process);
 
 /* Asynchronous preemption is suppressed while the depth is non zero; a
  * voluntary yield is always honoured. */

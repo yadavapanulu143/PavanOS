@@ -75,6 +75,10 @@ void thread_exit(int status) __attribute__((noreturn));
 /* Terminate a process by pid. Killing the caller never returns. */
 int thread_kill(uint32_t pid);
 
+/* Reap a terminated child for its parent: copy the exit status and release the
+ * PCB. Returns 0 on success, -1 when the child cannot be reaped here. */
+int thread_reap_child(struct process *child, int *status);
+
 struct process *thread_current(void);
 const struct scheduler *thread_scheduler(void);
 struct proc_table *thread_table(void);

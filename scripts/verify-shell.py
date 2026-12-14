@@ -49,6 +49,7 @@ HELP_SUMMARIES = [
     ("REN", "Renames a file."),
     ("RUN", "Starts a user program in ring 3."),
     ("SCHED", "Displays scheduler statistics."),
+    ("SPAWN", "Starts a user program and returns its PID."),
     ("START", "Starts a kernel task, or lists the task names."),
     ("TASKLIST", "Displays the running tasks."),
     ("TYPE", "Displays the contents of a text file."),
@@ -114,7 +115,7 @@ def main() -> int:
         chunk = send_command(session, "help", "Provides help information")
         lines = output_lines(chunk)
         missing = [line for line in HELP_LINES if line not in lines]
-        check("HELP lists all thirty-one commands", not missing,
+        check("HELP lists all thirty-two commands", not missing,
               "; ".join(missing) if missing else
               " ".join(name for name, _ in HELP_SUMMARIES))
 

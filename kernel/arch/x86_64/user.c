@@ -527,6 +527,15 @@ void user_release(struct process *process)
     process->user_pages = 0;
 }
 
+bool user_store_u32(const struct process *process, uint64_t uptr, uint32_t value)
+{
+    if (process == NULL || process->space == NULL)
+        return false;
+
+    return user_write((struct uspace *)process->space, uptr, &value,
+                      sizeof(value));
+}
+
 void user_switch_to(struct process *process)
 {
     uint64_t cr3;

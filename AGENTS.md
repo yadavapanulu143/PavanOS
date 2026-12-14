@@ -19,6 +19,7 @@ make verify-usb     # xHCI + USB stick: enumeration, FORMAT, files, MOUNT
 make verify-user    # ring 3: RUN, syscalls, fault isolation, no page leaks
 make verify-userfs  # ring 3 file I/O over a persistent PavanFS image
 make verify-elf     # ELF64 loader: RUN/EXEC, argv, malformed images, leaks
+make verify-process # parent/child: SPAWN, WAIT, orphans, zombies, leaks
 make verify-faults  # fault injection (#BP, #PF) must panic and halt
 make run-disk       # interactive boot with a disk image
 make run-usb        # interactive boot with a USB stick (qemu-xhci)
@@ -57,7 +58,8 @@ kernel/drivers/  vga, serial, keyboard, kb_translate, ata (polled PIO), pit,
                  xhci (host controller), usb_core (enumeration),
                  usb_storage (Bulk-Only Transport + SCSI)
 kernel/fs/       block registry, vfs dispatch, pfs (disk), memfs (fallback),
-                 user_fs (ring 3 file syscalls, descriptor table and hooks)
+                 user_fs (ring 3 file syscalls, descriptor table and hooks),
+                 user_exec (SPAWN/EXEC image loading)
 kernel/mm/       pmm (physical policy), vmm (paging), kheap, dma, uspace
                  (per-process address spaces)
 kernel/lib/      pure helpers: kstring, ascii, path, shell_parse, char_queue,
@@ -131,6 +133,17 @@ scripts/         qemu_harness.py, mkuser.py (PEXE/ELF tables and malformed
 - Anything that ends a process (SYS_EXIT, a ring 3 fault, KILL) must go through
   `thread_exit_current()` or `sched_add_zombie()`; a terminated process that is
   not queued as a zombie never gets its address space, stack or PCB back.
+- Process tree rules: every end of a process orphans its children
+  (`proc_orphan_children()`, parent pid 0); a child with a user parent stays a
+  zombie until `SYS_WAIT` collects it, a child of the kernel is released by the
+  reaper as soon as it exits. Resources are released exactly once
+  (`resources_freed`) and the PCB only after `SYS_WAIT`, so `thread_finish()`
+  must never free a zombie that still has a waiting parent.
+- `SYS_WAIT` blocks by setting `wait_pid` and yielding; `sched_waiter_for()` in
+  the exit path finds the parent and `sched_wake()` clears the wait state. A
+  blocked waiter is never in the ready queue, and `SYS_WAIT` must re-check for
+  a terminated child after the wake because the status is written by the
+  waiter, not the exiting child.
 - User images: text is RX, data and stack are RW/NX, the page below the stack
   stays unmapped, and `user_setup()`/`user_setup_elf()` are the only places
   that build a ring 3 frame (`cs 0x23`, `ss 0x1b`, `rflags 0x202`,

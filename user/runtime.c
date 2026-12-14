@@ -45,6 +45,21 @@ long sys_getpid(void)
     return syscall3(SYS_GETPID, 0, 0, 0);
 }
 
+long sys_getppid(void)
+{
+    return syscall3(SYS_GETPPID, 0, 0, 0);
+}
+
+long sys_spawn(const char *program, const char *const *argv, long argc)
+{
+    return syscall3(SYS_SPAWN, (long)program, (long)argv, argc);
+}
+
+long sys_waitpid(long pid, int *status, long flags)
+{
+    return syscall3(SYS_WAIT, pid, (long)status, flags);
+}
+
 long sys_open(const char *path, long flags)
 {
     return syscall3(SYS_OPEN, (long)path, flags, 0);
@@ -317,7 +332,9 @@ const char *uerrstr(long error)
     case SYS_EPERM:        return "operation not permitted";
     case SYS_ENOENT:       return "no such file or directory";
     case SYS_EIO:          return "I/O error";
+    case SYS_ENOEXEC:      return "not an executable";
     case SYS_EBADF:        return "bad file descriptor";
+    case SYS_ECHILD:       return "no such child process";
     case SYS_ENOMEM:       return "out of memory";
     case SYS_EFAULT:       return "bad user pointer";
     case SYS_EEXIST:       return "already exists";

@@ -2,7 +2,10 @@
 #define PAVANOS_USER_FS_H
 
 #include <proc.h>
+#include <stddef.h>
 #include <stdint.h>
+
+struct uspace;
 
 /*
  * Ring 3 file system access.
@@ -12,6 +15,17 @@
  * range was validated. The per-process descriptor table lives in the PCB, so
  * one process can never name another process's handle.
  */
+
+/* Result of copying a NUL-terminated string out of user memory. */
+enum {
+    USER_COPY_OK = 0,
+    USER_COPY_EFAULT = 1,
+    USER_COPY_ENAMETOOLONG = 2,
+};
+
+/* Copy a user string one byte at a time, validating every address. */
+int user_copy_string(const struct uspace *space, uint64_t uptr, char *out,
+                     size_t cap);
 
 /* Install the VFS guard and the handle-invalidation hooks. */
 void user_fs_init(void);

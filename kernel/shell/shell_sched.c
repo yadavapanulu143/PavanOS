@@ -155,7 +155,7 @@ static void print_task_table(void)
     const struct scheduler *sched = thread_scheduler();
 
     kprintf("Image Name      PID  State      CPU Ticks  Switches  Stack  "
-            "Type\n");
+            "Type    PPID\n");
 
     for (uint32_t i = 0; i < PROC_MAX; i++) {
         const struct process *p = &table->slots[i];
@@ -172,13 +172,14 @@ static void print_task_table(void)
         console_puts("  ");
 
         if (p->stack_size == 0) {
-            console_puts("boot");
+            console_puts(p->state == PROC_TERMINATED ? "freed" : "boot");
         } else {
             print_uint_right(p->stack_size / 1024u, 4);
             console_puts(" KiB");
         }
 
         console_puts((p->flags & PROC_FLAG_USER) != 0 ? "  user" : "  kernel");
+        print_uint_right(p->parent_pid, 8);
 
         if (p == sched->current)
             console_puts("  *");

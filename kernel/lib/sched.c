@@ -281,6 +281,10 @@ int sched_kill(struct scheduler *sched, uint32_t pid)
         victim->state = PROC_TERMINATED;
     }
 
+    victim->exit_code = PROC_KILL_STATUS;
+    victim->wait_pid = 0;
+    victim->wait_status_ptr = 0;
+
     sched->stats.kills++;
     return SCHED_OK;
 }
@@ -313,6 +317,58 @@ struct process *sched_take_zombie(struct scheduler *sched, uint32_t index)
     sched->zombies[sched->zombie_count] = NULL;
 
     return process;
+}
+
+bool sched_remove_zombie(struct scheduler *sched, struct process *process)
+{
+    if (sched == NULL || process == NULL)
+        return false;
+
+    for (uint32_t i = 0; i < sched->zombie_count; i++) {
+        if (sched->zombies[i] != process)
+            continue;
+
+        sched_take_zombie(sched, i);
+        return true;
+    }
+
+    return false;
+}
+
+struct process *sched_waiter_for(const struct scheduler *sched,
+                                 const struct process *child)
+{
+    if (sched == NULL || sched->table == NULL || child == NULL ||
+        child->parent_pid == 0)
+        return NULL;
+
+    for (uint32_t i = 0; i < PROC_MAX; i++) {
+        struct process *parent = &sched->table->slots[i];
+
+        if (parent->state != PROC_BLOCKED || parent->pid != child->parent_pid)
+            continue;
+
+        if (parent->wait_pid == child->pid ||
+            parent->wait_pid == PROC_WAIT_ANY)
+            return parent;
+    }
+
+    return NULL;
+}
+
+void sched_wake(struct scheduler *sched, struct process *process)
+{
+    if (sched == NULL || process == NULL)
+        return;
+
+    process->wait_pid = 0;
+    process->wait_status_ptr = 0;
+    process->wake_tick = 0;
+    process->state = PROC_READY;
+    process->slice_ticks = 0;
+
+    sched_enqueue(sched, process);
+    sched->stats.wakes++;
 }
 
 void sched_preempt_disable(void)

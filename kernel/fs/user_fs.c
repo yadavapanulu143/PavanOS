@@ -19,46 +19,40 @@
 #include <uspace.h>
 #include <vfs.h>
 
-enum {
-    COPY_OK = 0,
-    COPY_EFAULT = 1,
-    COPY_ENAMETOOLONG = 2,
-};
-
-static int copy_user_string(const struct uspace *space, uint64_t uptr, char *out,
-                            size_t cap)
+int user_copy_string(const struct uspace *space, uint64_t uptr, char *out,
+                     size_t cap)
 {
     if (space == NULL || cap == 0 || uptr == 0 || !uptr_range_ok(uptr, 1))
-        return COPY_EFAULT;
+        return USER_COPY_EFAULT;
 
     for (size_t i = 0; i < cap; i++) {
         uint64_t address = uptr + i;
 
         if (!uspace_user_range(space, address, 1, false))
-            return COPY_EFAULT;
+            return USER_COPY_EFAULT;
 
         char c = *(const char *)(uintptr_t)address;
 
         if (c == '\0') {
             out[i] = '\0';
-            return COPY_OK;
+            return USER_COPY_OK;
         }
 
         out[i] = c;
     }
 
-    return COPY_ENAMETOOLONG;
+    return USER_COPY_ENAMETOOLONG;
 }
 
 static int64_t user_path(const struct uspace *space, uint64_t uptr, char *out)
 {
     char raw[USER_PATH_MAX];
-    int rc = copy_user_string(space, uptr, raw, sizeof(raw));
+    int rc = user_copy_string(space, uptr, raw, sizeof(raw));
 
-    if (rc == COPY_EFAULT)
+    if (rc == USER_COPY_EFAULT)
         return -SYS_EFAULT;
 
-    if (rc == COPY_ENAMETOOLONG)
+    if (rc == USER_COPY_ENAMETOOLONG)
         return -SYS_ENAMETOOLONG;
 
     if (!path_resolve("\\", raw, out, USER_PATH_MAX))

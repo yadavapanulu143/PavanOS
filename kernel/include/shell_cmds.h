@@ -38,6 +38,7 @@ int cmd_start(struct shell_state *state, const struct shell_args *args);
 int cmd_sched(struct shell_state *state, const struct shell_args *args);
 int cmd_run(struct shell_state *state, const struct shell_args *args);
 int cmd_exec(struct shell_state *state, const struct shell_args *args);
+int cmd_spawn(struct shell_state *state, const struct shell_args *args);
 int cmd_userinfo(struct shell_state *state, const struct shell_args *args);
 
 extern const struct shell_command shell_commands[];

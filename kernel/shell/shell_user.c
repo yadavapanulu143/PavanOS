@@ -9,8 +9,10 @@
 #include <path.h>
 #include <shell_cmds.h>
 #include <stdint.h>
+#include <syscall.h>
 #include <thread.h>
 #include <user.h>
+#include <user_exec.h>
 #include <user_image.h>
 #include <uspace.h>
 #include <vfs.h>
@@ -287,6 +289,79 @@ int cmd_exec(struct shell_state *state, const struct shell_args *args)
         else
             kprintf("%s\n", user_status_string(pid));
 
+        return SHELL_CONTINUE;
+    }
+
+    kprintf("Started %s with PID %d in ring 3.\n", name, pid);
+    return SHELL_CONTINUE;
+}
+
+static const char *spawn_error(int code)
+{
+    switch (-code) {
+    case SYS_ENOENT:
+        return "the system cannot find the file specified";
+    case SYS_ENOEXEC:
+        return "the file is not a PEXE or ELF executable";
+    case SYS_EPERM:
+        return "access is denied";
+    case SYS_ENOMEM:
+        return "not enough memory";
+    case SYS_ENOSPC:
+        return "the process table is full";
+    case SYS_EFBIG:
+        return "the file is too large to execute";
+    case SYS_EINVAL:
+        return "invalid argument";
+    case SYS_EFAULT:
+        return "bad user pointer";
+    case SYS_EIO:
+        return "I/O error";
+    default:
+        return "cannot start the program";
+    }
+}
+
+int cmd_spawn(struct shell_state *state, const struct shell_args *args)
+{
+    if (!thread_active() || !user_ready()) {
+        kprintf("User mode is not available.\n");
+        return SHELL_CONTINUE;
+    }
+
+    if (args->count < 2) {
+        kprintf("Usage: SPAWN <program|path> [args...]\n");
+        return SHELL_CONTINUE;
+    }
+
+    const char *program = args->argv[1];
+    char cwd[SHELL_PATH_MAX];
+    char path[SHELL_PATH_MAX];
+
+    if (user_find(program) == NULL && elf_find(program) == NULL) {
+        if (!vfs_path_of(state->cwd, cwd, sizeof(cwd)) ||
+            !path_resolve(cwd, program, path, sizeof(path))) {
+            kprintf("%s\n", vfs_strerror(VFS_EINVAL));
+            return SHELL_CONTINUE;
+        }
+
+        program = path;
+    }
+
+    const char *argv[USER_EXEC_MAX_ARGS];
+    int argc = 0;
+
+    for (int i = 1; i < args->count && argc < USER_EXEC_MAX_ARGS; i++)
+        argv[argc++] = args->argv[i];
+
+    char name[PROC_NAME_MAX];
+    program_name(program, name, sizeof(name));
+
+    int detail = 0;
+    int pid = user_exec_spawn(program, argc, argv, &detail);
+
+    if (pid < 0) {
+        kprintf("'%s': %s.\n", args->argv[1], spawn_error(pid));
         return SHELL_CONTINUE;
     }
 

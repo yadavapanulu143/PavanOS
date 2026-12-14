@@ -116,6 +116,17 @@ def main() -> int:
               "IDLE" in rows and rows["IDLE"][0] == 0,
               str(rows.get("IDLE")))
 
+        header = next((l for l in lines_of(chunk) if "Image Name" in l), "")
+        check("TASKLIST reports the parent PID column", "PPID" in header,
+              header or "missing")
+
+        kernel_line = next((l for l in lines_of(chunk)
+                            if l.startswith("KERNEL")), "")
+        kernel_numbers = re.findall(r"\d+", kernel_line)
+        check("kernel threads have no parent process",
+              bool(kernel_numbers) and kernel_numbers[-1] == "0",
+              kernel_line or "missing")
+
         check("the main thread runs on the boot stack",
               "boot" in chunk, next((l for l in lines_of(chunk) if "KERNEL" in l), ""))
 

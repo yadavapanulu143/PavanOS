@@ -60,14 +60,24 @@ struct user_dirent {
 #define SYS_READDIR   17  /* rdi=dirfd rsi=struct user_dirent * -> 1/0    */
 #define SYS_CLOSEDIR  18  /* rdi=dirfd -> 0                               */
 #define SYS_RMDIR     19  /* rdi=path -> 0                                */
+#define SYS_SPAWN     20  /* rdi=name/path rsi=argv rdx=argc -> child pid */
+#define SYS_WAIT      21  /* rdi=pid rsi=status* rdx=flags -> pid / 0     */
+#define SYS_GETPPID   22  /* -> parent pid, 0 when orphaned               */
 
-#define SYS_MAX_NUMBER SYS_RMDIR
+#define SYS_FS_LAST   SYS_RMDIR      /* last file system call             */
+#define SYS_MAX_NUMBER SYS_GETPPID   /* highest defined call              */
+
+/* SYS_WAIT arguments. */
+#define USER_WAIT_ANY (-1)   /* wait for any child                        */
+#define USER_WNOHANG  1u     /* return 0 instead of blocking              */
 
 /* Errors are returned negated. */
 #define SYS_EPERM        1
 #define SYS_ENOENT       2
 #define SYS_EIO          5
+#define SYS_ENOEXEC      8
 #define SYS_EBADF        9
+#define SYS_ECHILD      10
 #define SYS_ENOMEM      12
 #define SYS_EFAULT      14
 #define SYS_EEXIST      17
