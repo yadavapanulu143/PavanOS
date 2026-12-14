@@ -194,8 +194,10 @@ void kmain(uint32_t magic, uint32_t mb_info)
             pit_frequency(), (unsigned)SCHED_SLICE_TICKS);
 
     if (user_ready())
-        kprintf("User mode: ring 3, int 0x80, %u user programs, "
-                "per-process page tables\n", user_image_total());
+        kprintf("User mode: ring 3, int 0x80, %u user programs "
+                "(%u PEXE, %u ELF64), per-process page tables\n",
+                user_image_total() + elf_image_total(), user_image_total(),
+                elf_image_total());
     else
         kprintf("User mode: unavailable\n");
 

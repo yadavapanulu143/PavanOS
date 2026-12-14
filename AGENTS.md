@@ -18,6 +18,7 @@ make verify-sched   # scheduler: timer, TASKLIST/START/KILL/SCHED, reaping
 make verify-usb     # xHCI + USB stick: enumeration, FORMAT, files, MOUNT
 make verify-user    # ring 3: RUN, syscalls, fault isolation, no page leaks
 make verify-userfs  # ring 3 file I/O over a persistent PavanFS image
+make verify-elf     # ELF64 loader: RUN/EXEC, argv, malformed images, leaks
 make verify-faults  # fault injection (#BP, #PF) must panic and halt
 make run-disk       # interactive boot with a disk image
 make run-usb        # interactive boot with a USB stick (qemu-xhci)
@@ -62,18 +63,22 @@ kernel/mm/       pmm (physical policy), vmm (paging), kheap, dma, uspace
 kernel/lib/      pure helpers: kstring, ascii, path, shell_parse, char_queue,
                  memmap, physmap, vrange, heap, proc, sched, pci (config space),
                  usb (descriptors), usb_msc (CBW/CSW/SCSI), uptr (user pointer
-                 arithmetic), user_image (PEXE header), fdtable
-                 (per-process descriptors)  (host-testable)
+                 arithmetic), user_image (PEXE header), elf (ELF64 validation
+                 and load plan), fdtable (per-process descriptors)
+                 (host-testable)
 kernel/shell/    shell.c (line editor), shell_cmds.c, shell_mem.c (MEM/MEMTEST),
                  shell_sched.c (TASKLIST/KILL/START/SCHED + built-in tasks),
                  shell_pci.c (PCI), shell_usb.c (USB/USBINFO/MOUNT),
-                 shell_user.c (RUN/USERINFO)
-user/            user.ld, runtime.c/h (syscall wrappers, strings, console and
-                 file helpers) and the ring 3 programs (PEXE images are built by
-                 scripts/mkuser.py and linked in as user_images.c)
+                 shell_user.c (RUN/EXEC/USERINFO)
+user/            user.ld, elf.ld, elf_start.S, runtime.c/h (syscall wrappers,
+                 strings, console and file helpers) and the ring 3 programs
+                 (PEXE images and ELF64 test programs are built by
+                 scripts/mkuser.py and linked in as user_images.c and
+                 elf_images.c)
 tests/host/      one test binary per kernel/lib or kernel/fs module
-scripts/         qemu_harness.py, mkuser.py + verify-*.py driven by QEMU
-                 serial/sendkey
+scripts/         qemu_harness.py, mkuser.py (PEXE/ELF tables and malformed
+                 fixtures), mkfs_pfs.py (formatted images with files), and
+                 verify-*.py driven by QEMU serial/sendkey
 ```
 
 ## Invariants
@@ -127,8 +132,20 @@ scripts/         qemu_harness.py, mkuser.py + verify-*.py driven by QEMU
   `thread_exit_current()` or `sched_add_zombie()`; a terminated process that is
   not queued as a zombie never gets its address space, stack or PCB back.
 - User images: text is RX, data and stack are RW/NX, the page below the stack
-  stays unmapped, and `user_setup()` is the only place that builds a ring 3
-  frame (`cs 0x23`, `ss 0x1b`, `rflags 0x202`, `RSP % 16 == 8`).
+  stays unmapped, and `user_setup()`/`user_setup_elf()` are the only places
+  that build a ring 3 frame (`cs 0x23`, `ss 0x1b`, `rflags 0x202`,
+  `RSP % 16 == 8`).
+- ELF loading accepts static `ET_EXEC` x86-64 little-endian images only.
+  Reject `PT_INTERP`, `PT_DYNAMIC` and `PT_TLS`, W+X segments, unreadable
+  segments, page-misaligned/congruence errors, overlapping `PT_LOAD` ranges
+  and an entry point outside file-backed executable bytes. Empty `PT_LOAD`
+  records are ignored. Every segment stays below `USPACE_DATA_ADDR`.
+- The ELF initial stack is `argc`, `argv[]`, NULL, NULL `envp`, `AT_NULL`, then
+  the argument strings; `RSP` is 16-byte aligned at `_start`. `EXEC` copies the
+  file into kernel memory before `thread_spawn_elf()` and frees it afterwards.
+- PavanFS files are limited to 13 direct blocks (6656 bytes), so a
+  file-backed ELF image must stay within that limit; `EXEC` also caps the
+  in-memory copy at 64 KiB.
 - File system syscalls go through `user_fs_dispatch()` only. A descriptor is
   validated by `fd_get()` on every operation, not just at open; a stale handle
   must fail with `EBADF`, never reach the VFS.

@@ -14,6 +14,7 @@
 #include <user.h>
 
 #include <console.h>
+#include <elf.h>
 #include <gdt.h>
 #include <kstring.h>
 #include <syscall.h>
@@ -100,6 +101,32 @@ const struct user_image *user_find(const char *name)
     return NULL;
 }
 
+const struct elf_image *elf_image_at(unsigned int index)
+{
+    if (index >= elf_images_count)
+        return NULL;
+
+    return &elf_images[index];
+}
+
+unsigned int elf_image_total(void)
+{
+    return elf_images_count;
+}
+
+const struct elf_image *elf_find(const char *name)
+{
+    if (name == NULL)
+        return NULL;
+
+    for (unsigned int i = 0; i < elf_images_count; i++) {
+        if (name_equals(elf_images[i].name, name))
+            return &elf_images[i];
+    }
+
+    return NULL;
+}
+
 /* ------------------------------------------------------------- loader ---- */
 
 /* Copy `bytes` from the image payload into freshly mapped user pages. */
@@ -159,6 +186,187 @@ static int load_program(struct uspace *space, const struct user_image *image,
 
     copy_pages(space, header->load_addr + header->text_size,
                payload + header->text_size, data_bytes);
+
+    return USER_OK;
+}
+
+/* ---------------------------------------------------------- ELF loader ---- */
+
+#define USER_MAX_ARGS 16u
+#define USER_STACK_RESERVE 64u
+
+/* Write through the kernel direct map; the caller has already mapped the
+ * range and validated that it belongs to this user address space. */
+static bool user_write(struct uspace *space, uint64_t virt, const void *source,
+                       uint64_t bytes)
+{
+    const unsigned char *input = source;
+
+    while (bytes > 0) {
+        uint64_t phys = 0;
+
+        if (!uspace_translate(space, virt, &phys, NULL))
+            return false;
+
+        uint64_t chunk = USPACE_PAGE_SIZE - (virt & (USPACE_PAGE_SIZE - 1u));
+
+        if (chunk > bytes)
+            chunk = bytes;
+
+        memcpy(phys_to_virt(phys), input, chunk);
+        virt += chunk;
+        input += chunk;
+        bytes -= chunk;
+    }
+
+    return true;
+}
+
+static bool user_zero(struct uspace *space, uint64_t virt, uint64_t bytes)
+{
+    while (bytes > 0) {
+        uint64_t phys = 0;
+
+        if (!uspace_translate(space, virt, &phys, NULL))
+            return false;
+
+        uint64_t chunk = USPACE_PAGE_SIZE - (virt & (USPACE_PAGE_SIZE - 1u));
+
+        if (chunk > bytes)
+            chunk = bytes;
+
+        memset(phys_to_virt(phys), 0, chunk);
+        virt += chunk;
+        bytes -= chunk;
+    }
+
+    return true;
+}
+
+static bool user_write_u64(struct uspace *space, uint64_t virt, uint64_t value)
+{
+    return user_write(space, virt, &value, sizeof(value));
+}
+
+/* Initial process stack, System V style:
+ *
+ *   rsp+0                 argc
+ *   rsp+8                 argv[0] ... argv[argc-1]
+ *   rsp+8+8*argc          NULL
+ *   rsp+16+8*argc         NULL                 (empty envp)
+ *   rsp+24+8*argc         AT_NULL, 0           (auxv terminator)
+ *   above that            argument strings
+ *
+ * rsp is 16-byte aligned at the first instruction. */
+static int build_initial_stack(struct uspace *space, int argc,
+                               const char *const *argv, uint64_t *rsp_out)
+{
+    if (argc < 0 || argc > (int)USER_MAX_ARGS)
+        return USER_EARGS;
+
+    if (argc > 0 && argv == NULL)
+        return USER_EARGS;
+
+    uint64_t pointers[USER_MAX_ARGS];
+    uint64_t cursor = USPACE_STACK_TOP;
+
+    for (int i = argc - 1; i >= 0; i--) {
+        if (argv[i] == NULL)
+            return USER_EARGS;
+
+        uint64_t length = strlen(argv[i]) + 1u;
+
+        if (length > cursor - USPACE_STACK_BASE)
+            return USER_EARGS;
+
+        cursor -= length;
+
+        if (!user_write(space, cursor, argv[i], length))
+            return USER_EARGS;
+
+        pointers[i] = cursor;
+    }
+
+    cursor &= ~0xFull;
+
+    uint64_t metadata = 8u + (uint64_t)(argc + 1) * 8u + 8u + 16u;
+
+    if (cursor < USPACE_STACK_BASE + USER_STACK_RESERVE + metadata)
+        return USER_EARGS;
+
+    uint64_t rsp = (cursor - metadata) & ~0xFull;
+
+    if (rsp < USPACE_STACK_BASE + USER_STACK_RESERVE)
+        return USER_EARGS;
+
+    uint64_t at = rsp;
+
+    if (!user_write_u64(space, at, (uint64_t)argc))
+        return USER_EARGS;
+    at += 8;
+
+    for (int i = 0; i < argc; i++) {
+        if (!user_write_u64(space, at, pointers[i]))
+            return USER_EARGS;
+        at += 8;
+    }
+
+    /* argv NULL, envp NULL, and the AT_NULL auxv pair. */
+    for (unsigned int i = 0; i < 4; i++) {
+        if (!user_write_u64(space, at, 0))
+            return USER_EARGS;
+        at += 8;
+    }
+
+    if (at > cursor)
+        return USER_EARGS;
+
+    *rsp_out = rsp;
+    return USER_OK;
+}
+
+static uint64_t elf_page_flags(uint32_t flags)
+{
+    uint64_t result = 0;
+
+    if ((flags & PF_W) != 0)
+        result |= USPACE_WRITE;
+
+    if ((flags & PF_X) == 0)
+        result |= USPACE_NX;
+
+    return result;
+}
+
+static int load_elf_program(struct uspace *space, const void *image,
+                            const struct elf_load_plan *plan,
+                            int *image_status)
+{
+    for (uint32_t i = 0; i < plan->count; i++) {
+        const struct elf_segment *segment = &plan->segments[i];
+
+        if (uspace_alloc_pages(space, segment->page_start,
+                               segment->page_count,
+                               elf_page_flags(segment->flags)) != USPACE_OK)
+            return USER_ENOMEM;
+
+        if (segment->filesz > 0 &&
+            !user_write(space, segment->vaddr,
+                        (const unsigned char *)image + segment->offset,
+                        segment->filesz)) {
+            if (image_status != NULL)
+                *image_status = ELF_EBOUNDS;
+            return USER_EBADIMAGE;
+        }
+
+        if (segment->memsz > segment->filesz &&
+            !user_zero(space, segment->vaddr + segment->filesz,
+                       segment->memsz - segment->filesz)) {
+            if (image_status != NULL)
+                *image_status = ELF_EBOUNDS;
+            return USER_EBADIMAGE;
+        }
+    }
 
     return USER_OK;
 }
@@ -245,6 +453,69 @@ int user_setup(struct process *process, const struct user_image *image,
     return USER_OK;
 }
 
+int user_setup_elf(struct process *process, const void *image, uint64_t size,
+                   int argc, const char *const *argv, int *elf_status)
+{
+    if (elf_status != NULL)
+        *elf_status = ELF_OK;
+
+    if (process == NULL || image == NULL)
+        return USER_EINVAL;
+
+    struct elf_load_plan plan;
+    int rc = elf_parse(image, size, &plan);
+
+    if (rc != ELF_OK) {
+        if (elf_status != NULL)
+            *elf_status = rc;
+        return USER_EBADIMAGE;
+    }
+
+    struct uspace *space = uspace_create();
+
+    if (space == NULL)
+        return USER_ENOMEM;
+
+    rc = load_elf_program(space, image, &plan, elf_status);
+
+    if (rc != USER_OK) {
+        uspace_destroy(space);
+        return rc;
+    }
+
+    if (uspace_alloc_pages(space, USPACE_DATA_ADDR, 1,
+                           USPACE_WRITE | USPACE_NX) != USPACE_OK) {
+        uspace_destroy(space);
+        return USER_ENOMEM;
+    }
+
+    if (uspace_alloc_pages(space, USPACE_STACK_BASE, USPACE_STACK_PAGES,
+                           USPACE_WRITE | USPACE_NX) != USPACE_OK) {
+        uspace_destroy(space);
+        return USER_ENOMEM;
+    }
+
+    uint64_t entry_rsp = 0;
+
+    rc = build_initial_stack(space, argc, argv, &entry_rsp);
+
+    if (rc != USER_OK) {
+        uspace_destroy(space);
+        return rc;
+    }
+
+    process->space = space;
+    process->pml4_phys = space->pml4_phys;
+    process->user_entry = plan.entry;
+    process->user_image_size = size;
+    process->user_stack_top = USPACE_STACK_TOP;
+    process->user_pages = space->user_pages;
+    process->parent_pid = thread_current() != NULL ? thread_current()->pid
+                                                   : PROC_PID_KERNEL;
+    process->rsp = build_frame(process, plan.entry, entry_rsp);
+    return USER_OK;
+}
+
 void user_release(struct process *process)
 {
     if (process == NULL || process->space == NULL)
@@ -319,6 +590,8 @@ const char *user_status_string(int status)
         return "process table full";
     case USER_EBADIMAGE:
         return "invalid program image";
+    case USER_EARGS:
+        return "arguments do not fit on the user stack";
     default:
         return "unknown error";
     }

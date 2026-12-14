@@ -25,13 +25,16 @@ from qemu_harness import (BUILD, VERSION, QemuSession, apply_backspaces,
 PROMPT_ROOT = "C:\\>"
 
 HELP_SUMMARIES = [
+    ("BOOTINFO", "Shows how PavanOS was booted and what the screen is."),
     ("CD", "Displays the name of or changes the current directory."),
     ("CHKDSK", "Checks the PavanFS volume for consistency problems."),
     ("CLS", "Clears the screen."),
     ("COPY", "Copies one file to another location."),
     ("DEL", "Deletes one file."),
     ("DIR", "Displays a list of files and subdirectories."),
+    ("DISKS", "Lists block devices, their bus and read-only state."),
     ("ECHO", "Displays messages or writes them to a file."),
+    ("EXEC", "Loads a PEXE or ELF64 executable from a file."),
     ("EXIT", "Quits the command interpreter."),
     ("FORMAT", "Formats drive C: and destroys all data on it."),
     ("HELP", "Provides help information for PavanOS commands."),
@@ -44,12 +47,14 @@ HELP_SUMMARIES = [
     ("PCI", "Lists PCI devices or shows one device in detail."),
     ("RD", "Removes an empty directory."),
     ("REN", "Renames a file."),
+    ("RUN", "Starts a user program in ring 3."),
     ("SCHED", "Displays scheduler statistics."),
     ("START", "Starts a kernel task, or lists the task names."),
     ("TASKLIST", "Displays the running tasks."),
     ("TYPE", "Displays the contents of a text file."),
     ("USB", "Lists USB devices and storage volumes."),
     ("USBINFO", "Shows one USB device and its controller."),
+    ("USERINFO", "Shows ring 3 privilege and address space state."),
     ("VER", "Displays the PavanOS version."),
 ]
 
@@ -109,7 +114,7 @@ def main() -> int:
         chunk = send_command(session, "help", "Provides help information")
         lines = output_lines(chunk)
         missing = [line for line in HELP_LINES if line not in lines]
-        check("HELP lists all twenty-six commands", not missing,
+        check("HELP lists all thirty-one commands", not missing,
               "; ".join(missing) if missing else
               " ".join(name for name, _ in HELP_SUMMARIES))
 

@@ -22,9 +22,18 @@ struct user_image {
     unsigned int size;
 };
 
+/* One embedded ELF64 program (see elf.h for the load plan). */
+struct elf_image {
+    const char *name;
+    const unsigned char *data;
+    unsigned int size;
+};
+
 /* Generated at build time from the sources in user/ by mkuser.py. */
 extern const struct user_image user_images[];
 extern const unsigned int user_images_count;
+extern const struct elf_image elf_images[];
+extern const unsigned int elf_images_count;
 
 enum {
     USER_OK = 0,
@@ -34,6 +43,7 @@ enum {
     USER_ENOTREADY = -4,
     USER_EBADIMAGE = -5,
     USER_ENOSPC = -6,
+    USER_EARGS = -7,
 };
 
 /* Reserve the kernel PML4 slots and install the syscall and fault hooks. */
@@ -44,12 +54,20 @@ bool user_ready(void);
 const struct user_image *user_find(const char *name);
 const struct user_image *user_image_at(unsigned int index);
 unsigned int user_image_total(void);
+const struct elf_image *elf_find(const char *name);
+const struct elf_image *elf_image_at(unsigned int index);
+unsigned int elf_image_total(void);
 
 /* Build the address space and the ring 3 frame for a freshly created PCB.
  * Returns USER_OK or a negative USER_* code (USER_EBADIMAGE with
  * *image_status set when the payload is rejected). */
 int user_setup(struct process *process, const struct user_image *image,
                int *image_status);
+
+/* Build an address space from a validated ELF64 image and construct the
+ * initial stack (argc, argv, empty envp and an AT_NULL auxv). */
+int user_setup_elf(struct process *process, const void *image, uint64_t size,
+                   int argc, const char *const *argv, int *elf_status);
 
 /* Release the address space of a terminated process (called by the reaper). */
 void user_release(struct process *process);

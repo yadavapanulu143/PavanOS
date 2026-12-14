@@ -216,6 +216,39 @@ int thread_spawn_user(const char *name, const struct user_image *image,
     return (int)process->pid;
 }
 
+int thread_spawn_elf(const char *name, const void *image, uint64_t size,
+                     int argc, const char *const *argv, int *elf_status)
+{
+    if (!scheduler_ready || image == NULL || !proc_name_valid(name))
+        return USER_EINVAL;
+
+    uint64_t flags = irq_save();
+    struct process *process =
+        create_thread(name, NULL, NULL, PROC_FLAG_USER, 0, false);
+
+    if (process == NULL) {
+        irq_restore(flags);
+        return proc_live_count(&procs) >= PROC_MAX ? USER_ENOSPC
+                                                   : USER_ENOMEM;
+    }
+
+    int rc = user_setup_elf(process, image, size, argc, argv, elf_status);
+
+    if (rc != USER_OK) {
+        pmm_free_pages((void *)(uintptr_t)process->stack_base,
+                       PROC_STACK_PAGES);
+        proc_release(&procs, process);
+        irq_restore(flags);
+        return rc;
+    }
+
+    keyboard_reset_reader();
+    sched_enqueue(&sched, process);
+    irq_restore(flags);
+
+    return (int)process->pid;
+}
+
 uint64_t thread_exit_current(struct interrupt_frame *frame, int status)
 {
     if (!scheduler_ready || sched.current == NULL)

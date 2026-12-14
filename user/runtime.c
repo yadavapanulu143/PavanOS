@@ -376,7 +376,9 @@ void *memmove(void *dst, const void *src, unsigned long length)
     return dst;
 }
 
+#ifndef USER_ELF
 int main(void);
+#endif
 
 void *umemset(void *dst, int value, unsigned long length)
 {
@@ -401,8 +403,10 @@ int umemcmp(const void *left, const void *right, unsigned long length)
     return 0;
 }
 
+#ifndef USER_ELF
 __attribute__((section(".text.start"), noreturn))
 void _start(void)
 {
     sys_exit(main());
 }
+#endif

@@ -981,6 +981,7 @@ const struct shell_command shell_commands[] = {
     { "DIR",    "[drive:][path]", "Displays a list of files and subdirectories.", cmd_dir },
     { "DISKS",  "",               "Lists block devices, their bus and read-only state.", cmd_disks },
     { "ECHO",   "[message] [> file]", "Displays messages or writes them to a file.", cmd_echo },
+    { "EXEC",   "<path> [args...]", "Loads a PEXE or ELF64 executable from a file.", cmd_exec },
     { "EXIT",   "",               "Quits the command interpreter.", cmd_exit },
     { "FORMAT", "C:",             "Formats drive C: and destroys all data on it.", cmd_format },
     { "HELP",   "[command]",      "Provides help information for PavanOS commands.", cmd_help },

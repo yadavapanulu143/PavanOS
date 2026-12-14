@@ -53,6 +53,11 @@ struct user_image;
 int thread_spawn_user(const char *name, const struct user_image *image,
                       int *image_status);
 
+/* Create a user process from an ELF64 image; returns its pid or a negative
+ * USER_* code (USER_EBADIMAGE with *elf_status set when rejected). */
+int thread_spawn_elf(const char *name, const void *image, uint64_t size,
+                     int argc, const char *const *argv, int *elf_status);
+
 /* Terminate the calling process with `status`, queue it for the reaper and
  * switch to the next ready task. Returns the next task's stack pointer, or 0
  * when the caller must continue (no scheduler). Called from the syscall ISR. */
