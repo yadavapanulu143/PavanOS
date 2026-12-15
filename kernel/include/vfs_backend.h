@@ -24,7 +24,10 @@ enum vfs_error {
     VFS_EFBIG,
     VFS_ENOTSUP,
     VFS_ENOTFORMATTED,
-    VFS_EPERM           /* the mounted volume is read-only */
+    VFS_EPERM,          /* the mounted volume is read-only */
+    VFS_ETIMEDOUT,      /* the block device did not become ready */
+    VFS_EBUSY,          /* the volume is in use */
+    VFS_ECORRUPT        /* metadata failed a consistency check */
 };
 
 /*

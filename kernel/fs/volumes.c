@@ -261,24 +261,59 @@ int volumes_mount(int index)
     if (dev == NULL)
         return VOLUMES_ENODEV;
 
-    vfs_set_backend(pfs_backend());
+    int rc = pfs_mount(dev);
 
-    /*
-     * A blank volume still becomes C:, so `FORMAT C:` can prepare it; a
-     * failed mount leaves PavanFS unmounted and the shell reports the
-     * volume as unformatted.
-     */
-    bool mounted_ok = pfs_mount(dev) == VFS_OK;
+    if (rc == VFS_OK) {
+        /* Only now may the backend change: pfs_mount committed the new mount
+         * and the hook closes user handles that belonged to the old one. */
+        vfs_set_backend(pfs_backend());
+        block_set_current_volume(volume->block);
 
-    block_set_current_volume(volume->block);
+        for (int i = 0; i < volume_count; i++)
+            volumes[i].current = false;
 
-    for (int i = 0; i < volume_count; i++)
-        volumes[i].current = false;
+        volumes[index].current = true;
+        current_volume = index;
+        return VOLUMES_OK;
+    }
 
-    volumes[index].current = true;
-    current_volume = index;
+    if (rc == VFS_ENOTFORMATTED) {
+        /* Blank or structurally damaged: select it as C: so FORMAT C: can
+         * repair the volume, but do not claim that it was mounted. */
+        (void)pfs_unmount();
+        vfs_set_backend(pfs_backend());
+        block_set_current_volume(volume->block);
 
-    return mounted_ok ? VOLUMES_OK : VOLUMES_EFORMAT;
+        for (int i = 0; i < volume_count; i++)
+            volumes[i].current = false;
+
+        volumes[index].current = true;
+        current_volume = index;
+        return VOLUMES_EFORMAT;
+    }
+
+    /* A device error or a failed metadata read must leave the previous C:
+     * exactly as it was. */
+    return VOLUMES_EIO;
+}
+
+int volumes_unmount(void)
+{
+    if (current_volume < 0)
+        return VOLUMES_ENODEV;
+
+    if (!pfs_mounted())
+        return VOLUMES_EFORMAT;
+
+    if (pfs_unmount() != VFS_OK)
+        return VOLUMES_EIO;
+
+    return VOLUMES_OK;
+}
+
+bool volumes_mounted(void)
+{
+    return pfs_mounted();
 }
 
 int volumes_default_volume(void)
@@ -318,6 +353,8 @@ const char *volumes_status_string(int status)
         return "no PavanFS file system";
     case VOLUMES_EPERM:
         return "read-only volume";
+    case VOLUMES_EIO:
+        return "device or metadata I/O error";
     default:
         return "unknown error";
     }

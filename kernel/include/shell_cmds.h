@@ -35,6 +35,7 @@ int cmd_usbinfo(struct shell_state *state, const struct shell_args *args);
 
 /* Volume table, MOUNT, DISKS and BOOTINFO (shell/shell_storage.c). */
 int cmd_mount(struct shell_state *state, const struct shell_args *args);
+int cmd_unmount(struct shell_state *state, const struct shell_args *args);
 int cmd_disks(struct shell_state *state, const struct shell_args *args);
 int cmd_bootinfo(struct shell_state *state, const struct shell_args *args);
 void shell_volumes_print(void);

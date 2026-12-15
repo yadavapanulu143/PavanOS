@@ -80,7 +80,7 @@ def main() -> int:
               next((l for l in serial.splitlines() if l.startswith("PCI:")), ""))
 
         chunk = run(session, "ver", "Version")
-        check("boot reports the M18 version", "Version 0.18.0" in chunk,
+        check("boot reports the M19 version", "Version 0.19.0" in chunk,
               chunk.strip()[-80:])
         check("ACPI discovers the RSDT", "ACPI: RSDT" in serial,
               next((l for l in serial.splitlines() if l.startswith("ACPI:")), ""))

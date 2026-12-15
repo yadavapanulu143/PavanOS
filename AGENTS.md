@@ -13,6 +13,7 @@ make verify         # boot banner (VGA + serial)
 make verify-keyboard
 make verify-shell   # shell against the memfs fallback
 make verify-disk    # ATA + PavanFS over three boots of one image
+make verify-storage # PavanFS integrity: CHKDSK, UNMOUNT, corruption recovery
 make verify-memory  # PMM/VMM/heap/DMA, MEM + MEMTEST, stress, leaks
 make verify-sched   # scheduler: timer, TASKLIST/START/KILL/SCHED, reaping
 make verify-usb     # xHCI + USB stick: enumeration, FORMAT, files, MOUNT
@@ -81,7 +82,8 @@ kernel/lib/      pure helpers: kstring, ascii, path, shell_parse, char_queue,
                  descriptors) (host-testable)
 kernel/shell/    shell.c (line editor), shell_cmds.c, shell_mem.c (MEM/MEMTEST),
                  shell_sched.c (TASKLIST/KILL/START/SCHED + built-in tasks),
-                 shell_pci.c (PCI), shell_usb.c (USB/USBINFO/MOUNT),
+                 shell_pci.c (PCI), shell_storage.c (CHKDSK/FORMAT/MOUNT/
+                 UNMOUNT), shell_usb.c (USB/USBINFO/MOUNT),
                  shell_hw.c (ACPI/ATA/DEVICES/DRIVERS/HWINFO),
                  shell_user.c (RUN/EXEC/USERINFO)
 user/            user.ld, elf.ld, elf_start.S, runtime.c/h (syscall wrappers)
@@ -103,9 +105,10 @@ tests/host/      one test binary per kernel/lib, kernel/fs or user/lib module
 tests/data/      sample.txt for the library demo image
 scripts/         qemu_harness.py, mkuser.py (PEXE/ELF tables and malformed
                  fixtures), mkfs_pfs.py (formatted images with files), and
-                 verify-*.py driven by QEMU serial/sendkey (verify-vm.py for
-                 mmap/mprotect/guard-page coverage, verify-hw.py for PCI/ACPI/
-                 driver/ATA/AHCI/USB-HID coverage)
+                 verify-*.py driven by QEMU serial/sendkey (verify-storage.py
+                 for CHKDSK categories, UNMOUNT and corruption recovery,
+                 verify-vm.py for mmap/mprotect/guard-page coverage,
+                 verify-hw.py for PCI/ACPI/driver/ATA/AHCI/USB-HID coverage)
 ```
 
 ## Invariants
@@ -132,7 +135,7 @@ scripts/         qemu_harness.py, mkuser.py (PEXE/ELF tables and malformed
   timeout and leaving a stale TRB.  `usb_hid_poll()` takes the preemption lock
   because both the background `USBHID` task and the shell call it.
 - New hardware commands (`ACPI`, `ATA`, `DEVICES`, `DRIVERS`, `HWINFO`) live
-  in `shell_hw.c`; `HELP` has 39 entries and `scripts/verify-shell.py` is the
+  in `shell_hw.c`; `HELP` has 40 entries and `scripts/verify-shell.py` is the
   source of truth for the summaries.  `verify-hw.py` boots PC, Q35, USB HID
   and USB storage configurations and never touches a physical disk.
 
@@ -169,8 +172,24 @@ scripts/         qemu_harness.py, mkuser.py (PEXE/ELF tables and malformed
 - xHCI waits are polled and bounded (`wait_event` has a tick deadline); a driver
   path must never spin forever on hardware.
 - The block device that drive `C:` refers to is `block_current_volume()`;
-  `FORMAT`, `MOUNT` and the VFS all go through it. Never hard-code the ATA
-  index.
+  `FORMAT`, `MOUNT`, `UNMOUNT` and the VFS all go through it. Never hard-code
+  the ATA index.
+- PavanFS mount is transactional: read the superblock, bitmaps, root inode and
+  geometry into local state and only then commit `super`, `device_index` and
+  `mounted`. A failed mount must leave the previous mount intact.
+- `pfs_check()` is read-only and bounded by the inode/block counts. It validates
+  the checksum, reserved bitmap bits, inode sizes, block pointers, duplicate
+  and leaked blocks, directory names/entries, reference counts and reachability.
+  It must never follow a corrupt size or pointer. `CHKDSK /F` is deliberately
+  refused; `FORMAT C:` is the recovery path.
+- PavanFS has no sparse files: `pfs_read`/`pfs_write` reject an offset beyond
+  the inode size with `EINVAL`. Zero length is a no-op, and every allocation
+  failure during create/write/rename/move rolls back the bits it set.
+- `UNMOUNT` must refuse while `user_fs_open_count()` is nonzero. It clears the
+  VFS backend and shell cwd but leaves the volume selected for `FORMAT C:`.
+- `block_add_partition()` reuses an existing slice with the same parent and
+  geometry, so a rescan keeps the mounted `block_device` and its name/read-only
+  flags stable. Slices forward `flush` to their parent and cannot nest.
 - Shell errors follow CMD wording; `HELP` must list every command (the
   `verify-shell.py` table is the source of truth).
 - User processes: PML4[1] is the only slot a process owns; the kernel half is

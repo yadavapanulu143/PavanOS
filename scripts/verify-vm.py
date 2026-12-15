@@ -3,7 +3,7 @@
 
 Checks, in order:
 
-  * boot reports the embedded program counts and version 0.18.0
+  * boot reports the embedded program counts and version 0.19.0
   * RUN lists the VM demos
   * VMTEST, MAPTEST, UNMAPTEST, VMSTRESS and MEMISOLATION exit 0
   * KILL of the VMCHURN mmap loop returns every page
@@ -79,8 +79,8 @@ def main() -> int:
               and "100 user programs" in user_line, user_line or "missing")
 
         chunk = send_command(session, "ver", "Version")
-        check("the boot banner reports version 0.18.0",
-              "0.18.0" in chunk, chunk.strip()[-160:])
+        check("the boot banner reports version 0.19.0",
+              "0.19.0" in chunk, chunk.strip()[-160:])
 
         baseline = free_pages(session)
 

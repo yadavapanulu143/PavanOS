@@ -157,6 +157,7 @@ enum {
     USB_EIO = -6,
     USB_ESTALL = -7,
     USB_ENOSPC = -8,
+    USB_ENOSYS = -9,
 };
 
 int usb_parse_config(const uint8_t *data, uint32_t length,

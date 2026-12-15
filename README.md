@@ -4,7 +4,7 @@ An independent x86-64 operating system with its own kernel, its own persistent
 file system and a Windows CMD-style command shell. No GUI: the system is
 text-only, using VGA text mode and a serial console for output.
 
-**Current milestone (18): hardware compatibility and device drivers.**
+**Current milestone (19): storage reliability, filesystem integrity and data protection.**
 GRUB loads the kernel through Multiboot 1 on BIOS and Multiboot 2
 on UEFI, the boot stub switches to 64-bit long mode with a 4 GiB identity map
 and a direct map, the kernel installs its own IDT, remaps the PIC, services the
@@ -73,6 +73,16 @@ the result, and `make verify-hw` covers the PC, Q35/AHCI, USB HID and USB
 storage paths. The ATA disk and PavanFS from milestone 4, the xHCI driver and
 USB mass storage from milestone 7, the hybrid USB image from milestone 8 and
 the shell still run on top of it.
+Milestone 19 hardens the storage path: PavanFS mount is transactional and
+rejects a damaged superblock without losing the previous mount, `CHKDSK`
+cross-checks inode and block bitmaps, reference counts, directory names and
+block ownership, and `UNMOUNT` refuses while a ring 3 process holds a
+descriptor.  File reads and writes reject out-of-range offsets instead of
+creating holes, volume discovery reuses partition slices, and ATA/USB
+transfers recover from a bounded error with an explicit status.  `make
+verify-storage` covers four boots of one image: clean format, persistence,
+inode corruption and directory corruption, with `FORMAT C:` as the recovery
+path.
 
 ```
 PAVANOS
@@ -580,10 +590,25 @@ Validation and recovery:
   the full geometry against the fixed layout, and the root inode. A volume that
   fails any check is reported as "not formatted" and is never used.
 - `pfs_check()` (the `CHKDSK` command) walks every inode and directory entry and
-  reports: bad inode types, sizes beyond the format limit, block pointers out of
-  range, blocks referenced but not marked used, blocks claimed twice, leaked
-  blocks, entries pointing at free inodes, invalid or duplicate names, orphaned
-  inodes and multiply-linked inodes.
+  reports: bad inode types, a root that is not a directory, sizes beyond the
+  format limit, block pointers out of range, blocks referenced but not marked
+  used, blocks claimed twice, leaked blocks, entries pointing at free inodes,
+  invalid or duplicate names, orphaned inodes and multiply-linked inodes.  The
+  scan is read-only and bounded by the inode and block counts, so a corrupt
+  size or pointer is reported instead of being followed.
+- `pfs_mount()` is transactional: the superblock, bitmaps, root inode and
+  geometry are read into local state first, and the previous mount is kept if
+  any check or read fails.  `pfs_unmount()` clears the in-memory mount without
+  erasing the volume, so `FORMAT C:` can still prepare the selected disk
+  afterwards.
+- File reads and writes validate the offset against the inode size before any
+  block lookup.  PavanFS has no sparse files, so a write past the end returns
+  `EINVAL` instead of silently allocating a hole; zero-length operations are
+  no-ops.
+- A failed allocation during create, write, rename or move rolls back the
+  inode and block bits it just set.  A directory that needs another block
+  writes the bitmap before the inode, and frees that block if the inode update
+  fails.
 - Out-of-space and out-of-inodes are reported as `Insufficient disk space.`;
   a write that fails part-way frees the blocks it had just allocated, so a full
   disk cannot leave a half-written file behind.
@@ -654,12 +679,13 @@ kernel.
 | `ECHO text > file` | Creates or overwrites a file with the text plus a newline |
 | `ECHO text >> file` | Appends to a file |
 | `FORMAT C:` | Formats the disk after a `Y/N` confirmation |
-| `CHKDSK` | Runs the full PavanFS consistency scan and prints the volume summary |
+| `CHKDSK [/F]` | Runs the read-only PavanFS consistency scan and prints the summary and problem categories; `/F` is refused |
 | `PCI [address]` | Lists PCI devices, or shows one device in detail (`PCI 4`, `PCI 00:04.0`) |
 | `USB [rescan]` | Lists the xHCI controller, the attached devices and the volumes |
 | `USBINFO <n>` | Shows one device: descriptors, endpoints, storage statistics, controller registers |
 | `MOUNT [n]` | Lists the volumes, or mounts volume `n` as drive `C:` |
-| `VER` | Prints `PavanOS [Version 0.18.0]` |
+| `UNMOUNT [C:]` | Unmounts drive `C:` after refusing if a ring 3 process has an open handle; the volume stays selected for `FORMAT C:` |
+| `VER` | Prints `PavanOS [Version 0.19.0]` |
 | `EXIT` | Leaves the interpreter and idles the kernel |
 | `IPC` | Shows active pipes/queues and cumulative IPC counters |
 | `FIND "text"` | Prints the lines of a pipeline that contain `text` |
@@ -680,6 +706,7 @@ make verify           # boot banner on VGA + COM1, screenshot, i8042 present
 make verify-keyboard  # injects keystrokes, replays the echoed lines
 make verify-shell     # drives every shell command against the memfs fallback
 make verify-disk      # ATA + PavanFS: format, file operations, reboot, corruption
+make verify-storage   # PavanFS integrity: CHKDSK categories, UNMOUNT, corruption
 make verify-memory    # PMM/VMM/heap/DMA: boot report, MEM, MEMTEST, stress, leaks
 make verify-sched     # scheduler: timer, tasks, blocking, KILL, reaping, stress
 make verify-user      # ring 3: RUN, syscalls, fault isolation, address spaces, leaks
@@ -701,10 +728,11 @@ Writing the image to a stick and booting it: see **Live USB boot** below.
 
 | Target | Coverage |
 |---|---|
-| `test-host` | 23311 checks: keyboard translation, ring buffer, tokenizer (including `>`, `>>` and `|`), path resolution, memfs, block layer bounds/errors/partition slices/read-only devices, volume discovery and the Live USB read-only policy (ATA vs USB by bus provenance, MOUNT/FORMAT/direct-write refusal, byte-identical internal disk), PavanFS format/mount/file/dir/rename/move/disk-full/inode-exhaustion/corruption/persistence, memory map parsing (unsorted, padded, truncated, corrupt, >4 GiB, fallback), bitmap allocation (first fit, alignment, exhaustion, double free, largest run), virtual range allocation (coalescing, 2000-step randomised alloc/free), the heap (coalescing, growth, exhaustion, alignment, corruption detection, 4000-step randomised alloc/free), the process table (pid allocation and wraparound, every legal and illegal state transition, slot reuse, name rules, table exhaustion), the scheduler (FIFO queue, three-thread round robin with the fairness bound, slice accounting, sleepers waking on the right tick, blocking, wait-queue wake one/all, timeout versus event wake, killing queued and running tasks, zombie dedup, preemption lock), the intrusive wait queue (FIFO order, single membership, middle removal, destroy, stale entries), the PIT divisor arithmetic, PCI configuration addressing/BAR decoding, and USB descriptor parsing plus the mass storage CBW/CSW/SCSI command set, the user-space string/memory/formatter/conversion library (NULL handling, bounds, overlap, width/precision, truncation, tokenizer reentrancy), the user heap allocator (splitting, coalescing, alignment, growth failure, invalid and double free, overflow, fragmentation), the user VM request policy (page rounding, protection legality, overflow, range fit), page-fault error decoding, and the IPC core (pipe ring wrap, reference counts, wake flags, queue bounds and stats) |
+| `test-host` | 23424 checks: keyboard translation, ring buffer, tokenizer (including `>`, `>>` and `|`), path resolution, memfs, block layer bounds/errors/partition slices/read-only devices, volume discovery and the Live USB read-only policy (ATA vs USB by bus provenance, MOUNT/FORMAT/direct-write refusal, byte-identical internal disk), PavanFS format/mount/file/dir/rename/move/disk-full/inode-exhaustion/corruption/persistence, memory map parsing (unsorted, padded, truncated, corrupt, >4 GiB, fallback), bitmap allocation (first fit, alignment, exhaustion, double free, largest run), virtual range allocation (coalescing, 2000-step randomised alloc/free), the heap (coalescing, growth, exhaustion, alignment, corruption detection, 4000-step randomised alloc/free), the process table (pid allocation and wraparound, every legal and illegal state transition, slot reuse, name rules, table exhaustion), the scheduler (FIFO queue, three-thread round robin with the fairness bound, slice accounting, sleepers waking on the right tick, blocking, wait-queue wake one/all, timeout versus event wake, killing queued and running tasks, zombie dedup, preemption lock), the intrusive wait queue (FIFO order, single membership, middle removal, destroy, stale entries), the PIT divisor arithmetic, PCI configuration addressing/BAR decoding, and USB descriptor parsing plus the mass storage CBW/CSW/SCSI command set, the user-space string/memory/formatter/conversion library (NULL handling, bounds, overlap, width/precision, truncation, tokenizer reentrancy), the user heap allocator (splitting, coalescing, alignment, growth failure, invalid and double free, overflow, fragmentation), the user VM request policy (page rounding, protection legality, overflow, range fit), page-fault error decoding, and the IPC core (pipe ring wrap, reference counts, wake flags, queue bounds and stats) |
 | `verify` | Serial banner, VGA text buffer via `pmemsave`, screen dump, PS/2 controller |
 | `verify-keyboard` | QEMU `sendkey` scancodes replayed from the COM1 echo |
 | `verify-shell` | 31 checks against the in-memory backend: prompt, help, all commands, quoting, errors, `CLS` verified in the VGA buffer, `EXIT` |
+| `verify-storage` | 25 checks over four boots of one raw image: clean `CHKDSK`, `CHKDSK /F` refusal, busy `UNMOUNT` with a ring 3 descriptor, unmount/mount persistence, `MEM` page stability, an impossible inode size, a directory entry with a free inode, safe `TYPE`/`DIR`, and `FORMAT` recovery after each corruption |
 | `verify-disk` | 45 checks over three boots of one raw image: ATA detection, unformatted volume, `FORMAT`, file create/read/append/copy/rename/delete/move, directory create/remove, CMD error messages, `CHKDSK`, reboot persistence, read-only session leaves the image byte-identical, corrupted superblock detected and recovered |
 | `verify-memory` | 32 checks: boot memory/paging/heap lines, `MEM` sections and windows, every `MEMTEST` stage, repeated runs leak nothing, 1000-page stress run, rejected parameters, and PavanFS still consistent afterwards (disposable 16 MiB image) |
 | `verify-sched` | 39 checks: scheduler boot line, `TASKLIST` (idle, main thread, boot stack), `SCHED` counters and a timer that really advances, `START` creating tasks whose tick counts grow, the shell staying responsive next to a busy loop, a blocked sleeper, an exiting task being reaped, `KILL` (running, blocked, idle, main, unknown, non-numeric, usage), stacks returned to the PMM, ABI stack alignment at entry, ten-task create/kill stress with no leak, and `HELP`/`MD`/`MEMTEST`/`VER` still working |
@@ -723,7 +751,8 @@ Writing the image to a stick and booting it: see **Live USB boot** below.
 | `verify-usb-image` | one image, two boots: BIOS (GRUB 2 `boot.img`/`core.img` from the MBR) and UEFI (OVMF runs `BOOTX64.EFI`), then a third UEFI boot that counts lit pixels in the firmware framebuffer, because UEFI machines have no VGA text mode |
 
 Disk test artifacts: `build/disk-test.img` plus the per-boot serial logs
-`build/disk1-serial.log`, `build/disk2-serial.log`, `build/disk3-serial.log`.
+`build/disk1-serial.log`, `build/disk2-serial.log`, `build/disk3-serial.log`;
+the M19 scan uses `build/storage-test.img` and `build/storage1..4-serial.log`.
 The USB tests use `build/usb-test.img` (stick) and `build/usb-ata-test.img`
 (ATA disk) and never touch a real device.
 
@@ -788,7 +817,8 @@ user/           user.ld, elf.ld, elf_start.S, runtime.h, runtime.c and the
                 (malloc API), uheap.c (boundary-tag allocator), file.c,
                 process.c, start.c (shared startup and exit shim)
 tests/host/     test_kb_translate, test_char_queue, test_shell_parse,
-                test_path, test_memfs, test_block, test_pfs, test_memmap,
+                test_path, test_memfs, test_block, test_pfs, test_storage,
+                test_memmap,
                 test_physmap, test_vrange, test_heap, test_proc, test_sched,
                 test_pit, test_pci, test_acpi, test_driver, test_usb,
                 test_usb_hid, test_uptr, test_user_image, test_elf,
@@ -798,7 +828,8 @@ tests/data/     sample.txt, the file the library demos read and copy
 scripts/        qemu_harness.py, mkuser.py (PEXE and ELF tables, malformed
                 fixtures), mkfs_pfs.py (formatted images with files),
                 verify-boot.py, verify-keyboard.py, verify-shell.py,
-                verify-disk.py, verify-memory.py, verify-sched.py,
+                verify-disk.py, verify-storage.py, verify-memory.py,
+                verify-sched.py,
                 verify-usb.py, verify-user.py, verify-elf.py,
                 verify-process.py, verify-libc.py, verify-heap.py,
                 verify-blocking.py, verify-hw.py, verify-faults.py
@@ -2139,7 +2170,10 @@ window.
   no symbolic links, no journal. Directories never shrink (removed entries are
   reused, and `RD` frees the blocks).
 - `CHKDSK` reports problems but does not repair them; the documented recovery
-  path is to copy data off and run `FORMAT C:`.
+  path is to copy data off and run `FORMAT C:`.  It validates the superblock
+  checksum, bitmaps, inode sizes, block ownership, directory names, reference
+  counts and reachability, but it cannot recover a file whose data blocks were
+  overwritten.
 - `MD` creates one level at a time; the parent must already exist.
 - No wildcards (`*`), no `DEL /S`, no `XCOPY`, no batch files, no environment
   variables. Redirection exists only for `ECHO`.

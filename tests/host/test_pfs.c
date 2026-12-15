@@ -353,8 +353,12 @@ static void test_corruption(void)
     memcpy(saved, storage, sizeof(saved));
     storage[0] ^= 0xFF;
     CHECK(pfs_mount(&disk) == VFS_ENOTFORMATTED);
-    CHECK(!pfs_mounted());
+    /* A failed mount of the corrupted image must not destroy the previous
+     * mount: the old volume remains usable until it is explicitly unmounted. */
+    CHECK(pfs_mounted());
     CHECK(vfs_first_child(vfs_root()) == VFS_INVALID);
+    CHECK(pfs_unmount() == VFS_OK);
+    CHECK(!pfs_mounted());
     memcpy(storage, saved, sizeof(saved));
 
     /* Bad checksum. */

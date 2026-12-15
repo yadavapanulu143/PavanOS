@@ -107,7 +107,7 @@ TEST_BIN    := $(BUILD)/tests
 .SECONDARY:
 
 .PHONY: all kernel iso run run-serial run-vnc debug verify verify-keyboard \
-	verify-shell verify-disk verify-memory verify-sched verify-usb \
+	verify-shell verify-disk verify-storage verify-memory verify-sched verify-usb \
 	usb-image verify-usb-image run-usb-image \
 	fault-iso verify-faults usb run-usb \
 	test test-host test-qemu disk disk-fresh run-disk clean
@@ -365,6 +365,9 @@ disk-fresh:
 verify-disk: $(ISO)
 	python3 scripts/verify-disk.py $(ISO)
 
+verify-storage: $(ISO)
+	python3 scripts/verify-storage.py $(ISO)
+
 verify-memory: $(ISO)
 	python3 scripts/verify-memory.py $(ISO)
 
@@ -400,7 +403,7 @@ test: test-host test-qemu
 HOST_TESTS := $(TEST_BIN)/test_kb_translate $(TEST_BIN)/test_char_queue \
 	$(TEST_BIN)/test_shell_parse $(TEST_BIN)/test_path \
 	$(TEST_BIN)/test_memfs $(TEST_BIN)/test_block $(TEST_BIN)/test_pfs \
-	$(TEST_BIN)/test_memmap $(TEST_BIN)/test_physmap \
+	$(TEST_BIN)/test_storage $(TEST_BIN)/test_memmap $(TEST_BIN)/test_physmap \
 	$(TEST_BIN)/test_vrange $(TEST_BIN)/test_heap \
 	$(TEST_BIN)/test_proc $(TEST_BIN)/test_sched $(TEST_BIN)/test_pit \
 	$(TEST_BIN)/test_pci $(TEST_BIN)/test_usb $(TEST_BIN)/test_volumes \
@@ -442,6 +445,11 @@ $(TEST_BIN)/test_block: tests/host/test_block.c kernel/fs/block.c
 
 $(TEST_BIN)/test_pfs: tests/host/test_pfs.c kernel/fs/pfs.c kernel/fs/block.c \
 	kernel/fs/vfs.c kernel/lib/ascii.c
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
+
+$(TEST_BIN)/test_storage: tests/host/test_storage.c kernel/fs/pfs.c \
+	kernel/fs/block.c kernel/fs/vfs.c kernel/lib/ascii.c
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
 
@@ -596,6 +604,7 @@ test-qemu: $(ISO) $(ELF_TEST_IMG) $(PROCESS_TEST_IMG) $(LIBC_TEST_IMG)
 	python3 scripts/verify-keyboard.py $(ISO)
 	python3 scripts/verify-shell.py $(ISO)
 	python3 scripts/verify-disk.py $(ISO)
+	python3 scripts/verify-storage.py $(ISO)
 	python3 scripts/verify-memory.py $(ISO)
 	python3 scripts/verify-sched.py $(ISO)
 	python3 scripts/verify-usb.py $(ISO)

@@ -106,6 +106,9 @@ const char *vfs_strerror(int error)
     case VFS_ENOTSUP:        return "The operation is not supported by this file system.";
     case VFS_ENOTFORMATTED:  return "Drive C: is not formatted. Run FORMAT C: first.";
     case VFS_EPERM:          return "The volume is read-only.";
+    case VFS_ETIMEDOUT:      return "The device did not respond in time.";
+    case VFS_EBUSY:          return "The volume is busy.";
+    case VFS_ECORRUPT:       return "The file system metadata is corrupt.";
     default:                 return "Unknown file system error.";
     }
 }

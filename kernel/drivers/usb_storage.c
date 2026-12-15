@@ -77,9 +77,9 @@ static int bot_transfer(struct usb_storage *storage, const uint8_t *cdb,
 
     int rc = usb_bulk_out(device, &cbw, sizeof(cbw), &transferred);
 
-    if (rc != USB_OK) {
+    if (rc != USB_OK || transferred != sizeof(cbw)) {
         recover_endpoint(storage, storage->ep_out_address);
-        return rc;
+        return rc != USB_OK ? rc : USB_EIO;
     }
 
     if (length > 0) {
@@ -91,19 +91,19 @@ static int bot_transfer(struct usb_storage *storage, const uint8_t *cdb,
         if (moved != 0)
             *moved = transferred;
 
-        if (rc != USB_OK) {
+        if (rc != USB_OK || transferred != length) {
             recover_endpoint(storage,
                              data_in ? storage->ep_in_address
                                      : storage->ep_out_address);
-            return rc;
+            return rc != USB_OK ? rc : USB_EIO;
         }
     }
 
     rc = usb_bulk_in(device, &csw, sizeof(csw), &transferred);
 
-    if (rc != USB_OK) {
+    if (rc != USB_OK || transferred != sizeof(csw)) {
         recover_endpoint(storage, storage->ep_in_address);
-        return rc;
+        return rc != USB_OK ? rc : USB_EIO;
     }
 
     uint32_t residue = 0;
@@ -123,6 +123,11 @@ static int bot_transfer(struct usb_storage *storage, const uint8_t *cdb,
 
     if (status == USB_MSC_STATUS_FAILED) {
         set_error(storage, "command failed");
+        return USB_EIO;
+    }
+
+    if (residue != 0) {
+        set_error(storage, "short transfer");
         return USB_EIO;
     }
 
@@ -155,7 +160,7 @@ static int bot_request_sense(struct usb_storage *storage,
 
 static int bot_command(struct usb_storage *storage, const uint8_t *cdb,
                        uint8_t cdb_length, void *data, uint32_t length,
-                       bool data_in, uint32_t *moved)
+                       bool data_in, bool retry_safe, uint32_t *moved)
 {
     int rc = bot_transfer(storage, cdb, cdb_length, data, length, data_in, moved);
 
@@ -164,18 +169,29 @@ static int bot_command(struct usb_storage *storage, const uint8_t *cdb,
 
     storage->info.errors++;
 
-    /* One retry after asking the device what went wrong: a unit attention or
-     * a media change clears up on the second attempt. */
-    struct usb_msc_sense sense;
+    /* Retry only operations whose completion is unambiguous.  A failed write
+     * is never replayed automatically: the device may already have committed
+     * part of the data. */
+    if (!retry_safe)
+        return rc;
 
-    bot_request_sense(storage, &sense);
+    for (uint32_t attempt = 1; attempt < BOT_MAX_RETRIES; attempt++) {
+        struct usb_msc_sense sense = { 0 };
 
-    if (sense.sense_key == SCSI_SENSE_UNIT_ATTENTION ||
-        sense.sense_key == SCSI_SENSE_ABORTED_COMMAND ||
-        sense.sense_key == SCSI_SENSE_NO_SENSE) {
+        if (bot_request_sense(storage, &sense) != USB_OK)
+            break;
+
+        if (sense.sense_key != SCSI_SENSE_UNIT_ATTENTION &&
+            sense.sense_key != SCSI_SENSE_ABORTED_COMMAND &&
+            sense.sense_key != SCSI_SENSE_NO_SENSE)
+            break;
+
         storage->info.retries++;
-        return bot_transfer(storage, cdb, cdb_length, data, length, data_in,
-                            moved);
+        rc = bot_transfer(storage, cdb, cdb_length, data, length, data_in,
+                          moved);
+
+        if (rc == USB_OK)
+            return USB_OK;
     }
 
     return rc;
@@ -201,7 +217,8 @@ static int storage_read(struct block_device *dev, uint32_t lba, void *buffer,
         usb_msc_cdb_read10(cdb, lba, blocks);
 
         int rc = bot_command(storage, cdb, sizeof(cdb), target,
-                             (uint32_t)blocks * BLOCK_SECTOR_SIZE, true, &moved);
+                             (uint32_t)blocks * BLOCK_SECTOR_SIZE, true, true,
+                             &moved);
 
         if (rc != USB_OK) {
             set_error(storage, "read failed");
@@ -237,7 +254,8 @@ static int storage_write(struct block_device *dev, uint32_t lba,
         usb_msc_cdb_write10(cdb, lba, blocks);
 
         int rc = bot_command(storage, cdb, sizeof(cdb), (void *)source,
-                             (uint32_t)blocks * BLOCK_SECTOR_SIZE, false, &moved);
+                             (uint32_t)blocks * BLOCK_SECTOR_SIZE, false, false,
+                             &moved);
 
         if (rc != USB_OK) {
             set_error(storage, "write failed");
@@ -265,7 +283,7 @@ static int storage_flush(struct block_device *dev)
 
     usb_msc_cdb_synchronize_cache10(cdb, 0, 0);
 
-    int rc = bot_command(storage, cdb, sizeof(cdb), 0, 0, false, &moved);
+    int rc = bot_command(storage, cdb, sizeof(cdb), 0, 0, false, true, &moved);
 
     return rc == USB_OK ? BLOCK_OK : BLOCK_EIO;
 }
@@ -275,7 +293,6 @@ static int storage_start(struct usb_storage *storage, struct usb_device *device)
     memset(storage, 0, sizeof(*storage));
 
     storage->device = device;
-    storage->ep_in_address = device->ep_in_max ? 0 : 0;
     storage->info.slot = device->slot;
     storage->info.port = device->port;
     storage->info.speed = device->speed;
@@ -351,6 +368,11 @@ static int storage_start(struct usb_storage *storage, struct usb_device *device)
 
     if (block_size == 0)
         block_size = BLOCK_SECTOR_SIZE;
+
+    if (block_size != BLOCK_SECTOR_SIZE || last_lba == 0xFFFFFFFFu) {
+        set_error(storage, "unsupported sector size or capacity");
+        return USB_ENOSYS;
+    }
 
     storage->info.sector_size = block_size;
     storage->info.sector_count = last_lba + 1;

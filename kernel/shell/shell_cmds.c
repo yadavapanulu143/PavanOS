@@ -284,7 +284,17 @@ static int cmd_cd(struct shell_state *state, const struct shell_args *args)
 
 static int cmd_chkdsk(struct shell_state *state, const struct shell_args *args)
 {
-    (void)args;
+    if (args->count >= 2) {
+        if (ascii_strieq(args->argv[1], "/F") ||
+            ascii_strieq(args->argv[1], "/R")) {
+            kprintf("CHKDSK is read-only; automatic repair is not supported.\n");
+            kprintf("Back up the volume, then run FORMAT C: to rebuild it.\n");
+            return SHELL_CONTINUE;
+        }
+
+        kprintf("The syntax of the command is incorrect. Usage: CHKDSK [/F]\n");
+        return SHELL_CONTINUE;
+    }
 
     if (!drive_ready(state))
         return SHELL_CONTINUE;
@@ -295,19 +305,46 @@ static int cmd_chkdsk(struct shell_state *state, const struct shell_args *args)
     }
 
     struct pfs_info info;
+
+    /* Serialise the scan against a concurrent user write or DEL. */
+    vfs_guard_enter();
     int rc = pfs_check(&info);
+    vfs_guard_leave();
 
     kprintf("PavanFS volume C: check\n");
     kprintf("  total sectors : %u\n", info.total_sectors);
     kprintf("  data blocks   : %u\n", info.data_blocks);
     kprintf("  free blocks   : %u\n", info.free_blocks);
+    kprintf("  used blocks   : %u\n", info.used_blocks);
     kprintf("  inodes in use : %u\n", info.used_inodes);
     kprintf("  problems      : %u\n", info.problems);
+
+    if (info.problems != 0) {
+        if (info.bad_superblock)
+            kprintf("    superblock    : %u\n", info.bad_superblock);
+        if (info.bad_inodes)
+            kprintf("    inode table   : %u\n", info.bad_inodes);
+        if (info.bad_directories)
+            kprintf("    directories   : %u\n", info.bad_directories);
+        if (info.bad_block_refs)
+            kprintf("    block refs    : %u\n", info.bad_block_refs);
+        if (info.duplicate_blocks)
+            kprintf("    duplicate blk : %u\n", info.duplicate_blocks);
+        if (info.orphan_inodes)
+            kprintf("    orphan inodes : %u\n", info.orphan_inodes);
+        if (info.leaked_blocks)
+            kprintf("    leaked blocks : %u\n", info.leaked_blocks);
+        if (info.bad_sizes)
+            kprintf("    bad sizes     : %u\n", info.bad_sizes);
+        if (info.bad_free_counts)
+            kprintf("    free counts   : %u\n", info.bad_free_counts);
+    }
 
     if (rc == VFS_OK)
         kprintf("The volume is clean.\n");
     else
-        kprintf("Problems were found. Back up your files and run FORMAT C:.\n");
+        kprintf("Problems were found. CHKDSK made no changes; back up your "
+                "files and run FORMAT C:.\n");
 
     return SHELL_CONTINUE;
 }
@@ -947,6 +984,18 @@ static int cmd_type(struct shell_state *state, const struct shell_args *args)
     uint32_t offset = 0;
     char last = '\n';
 
+    /* A corrupt inode may report size 0.  Probe one byte so TYPE reports the
+     * I/O error instead of silently printing nothing. */
+    if (size == 0) {
+        uint8_t probe;
+        int rc = vfs_read(node, 0, &probe, 1);
+
+        if (rc != VFS_OK) {
+            kprintf("%s\n", vfs_strerror(rc));
+            return SHELL_CONTINUE;
+        }
+    }
+
     while (offset < size) {
         uint32_t chunk = size - offset;
         if (chunk > sizeof(buffer))
@@ -1493,7 +1542,7 @@ const struct shell_command shell_commands[] = {
     { "ATA",    "",               "Shows the ATA PIO drives and identify data.", cmd_ata },
     { "BOOTINFO", "",             "Shows how PavanOS was booted and what the screen is.", cmd_bootinfo },
     { "CD",     "[drive:][path]", "Displays the name of or changes the current directory.", cmd_cd },
-    { "CHKDSK", "",               "Checks the PavanFS volume for consistency problems.", cmd_chkdsk },
+    { "CHKDSK", "[/F]",           "Checks the PavanFS volume for consistency problems.", cmd_chkdsk },
     { "CLS",    "",               "Clears the screen.", cmd_cls },
     { "COPY",   "source [destination]", "Copies one file to another location.", cmd_copy },
     { "DEL",    "[drive:][path]name", "Deletes one file.", cmd_del },
@@ -1524,6 +1573,7 @@ const struct shell_command shell_commands[] = {
     { "START",  "[task]",         "Starts a kernel task, or lists the task names.", cmd_start },
     { "TASKLIST", "",             "Displays the running tasks.", cmd_tasklist },
     { "TYPE",   "[drive:][path]name", "Displays the contents of a text file.", cmd_type },
+    { "UNMOUNT", "[C:]",          "Unmounts drive C: without changing the volume.", cmd_unmount },
     { "USB",    "[rescan]",       "Lists USB devices and storage volumes.", cmd_usb },
     { "USBINFO", "<device>",      "Shows one USB device and its controller.", cmd_usbinfo },
     { "USERINFO", "",             "Shows ring 3 privilege and address space state.", cmd_userinfo },

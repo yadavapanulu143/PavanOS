@@ -60,6 +60,7 @@ HELP_SUMMARIES = [
     ("START", "Starts a kernel task, or lists the task names."),
     ("TASKLIST", "Displays the running tasks."),
     ("TYPE", "Displays the contents of a text file."),
+    ("UNMOUNT", "Unmounts drive C: without changing the volume."),
     ("USB", "Lists USB devices and storage volumes."),
     ("USBINFO", "Shows one USB device and its controller."),
     ("USERINFO", "Shows ring 3 privilege and address space state."),
@@ -122,7 +123,7 @@ def main() -> int:
         chunk = send_command(session, "help", "Provides help information")
         lines = output_lines(chunk)
         missing = [line for line in HELP_LINES if line not in lines]
-        check("HELP lists all thirty-nine commands", not missing,
+        check("HELP lists all forty commands", not missing,
               "; ".join(missing) if missing else
               " ".join(name for name, _ in HELP_SUMMARIES))
 

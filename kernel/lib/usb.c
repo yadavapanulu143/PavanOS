@@ -216,6 +216,7 @@ const char *usb_status_string(int status)
     case USB_EIO:       return "transfer error";
     case USB_ESTALL:    return "endpoint stalled";
     case USB_ENOSPC:    return "out of space";
+    case USB_ENOSYS:    return "not supported";
     default:            return "unknown error";
     }
 }

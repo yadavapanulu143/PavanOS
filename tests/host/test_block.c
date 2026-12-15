@@ -153,6 +153,17 @@ int main(void)
     CHECK(block_device_at(slice)->start_lba == 4);
     CHECK(block_device_at(slice)->sector_count == 8);
 
+    /* Discovery can run again; the same partition must reuse its slice so a
+     * mounted file system keeps the same block_device. */
+    int slice_again = block_add_partition(pindex, 4, 8, "parent0p1b");
+    CHECK(slice_again == slice);
+    CHECK(strcmp(block_device_at(slice)->name, "parent0p1b") == 0);
+    CHECK(block_add_partition(slice, 0, 1, "nested") == BLOCK_ENODEV);
+
+    int flushes_before = flushes;
+    CHECK(block_flush(slice) == BLOCK_OK);
+    CHECK(flushes == flushes_before + 1);
+
     memset(buffer, 0x77, sizeof(buffer));
     CHECK(block_write(slice, 1, buffer, 1) == BLOCK_OK);
     CHECK(storage[(4 + 1) * BLOCK_SECTOR_SIZE] == 0x77);

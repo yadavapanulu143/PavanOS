@@ -50,4 +50,7 @@ void user_fs_invalidate_node(vfs_node_t node);
 /* Close every handle in every live process (FORMAT, MOUNT). */
 void user_fs_release_all(void);
 
+/* Number of open file and directory handles across all live user processes. */
+int user_fs_open_count(void);
+
 #endif

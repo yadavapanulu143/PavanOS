@@ -177,6 +177,7 @@ int main(void)
     /* An internal disk is the normal volume when no USB storage is present. */
     CHECK(volumes_mount(data) == VOLUMES_EFORMAT);
     CHECK(volumes_current() == data);
+    CHECK(!volumes_mounted());
 
     struct block_device *data_dev = block_device_at(volumes_at(data)->block);
     CHECK(data_dev != NULL);
@@ -189,6 +190,12 @@ int main(void)
     char text[32];
     CHECK(read_file("ata.txt", text, sizeof(text)) == VFS_OK);
     CHECK(strcmp(text, "internal") == 0);
+    CHECK(volumes_mounted());
+    CHECK(volumes_unmount() == VOLUMES_OK);
+    CHECK(!volumes_mounted());
+    CHECK(volumes_current() == data);
+    CHECK(volumes_mount(data) == VOLUMES_OK);
+    CHECK(volumes_mounted());
 
     int ata_writes_before = ata_writes;
     memcpy(snapshot, ata_storage, sizeof(snapshot));

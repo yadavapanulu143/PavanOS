@@ -54,8 +54,18 @@ struct pfs_info {
     uint32_t total_sectors;
     uint32_t data_blocks;
     uint32_t free_blocks;
+    uint32_t used_blocks;
     uint32_t used_inodes;
     uint32_t problems;
+    uint32_t bad_superblock;
+    uint32_t bad_inodes;
+    uint32_t bad_directories;
+    uint32_t bad_block_refs;
+    uint32_t duplicate_blocks;
+    uint32_t orphan_inodes;
+    uint32_t leaked_blocks;
+    uint32_t bad_sizes;
+    uint32_t bad_free_counts;
 };
 
 /* Create a fresh file system on dev; destroys any previous contents. */
@@ -71,8 +81,16 @@ bool pfs_mounted(void);
 uint32_t pfs_free_bytes(void);
 uint32_t pfs_total_bytes(void);
 
-/* Full consistency scan of every inode and directory entry. */
+/* Full read-only consistency scan of every inode and directory entry.  The
+ * scan never writes and never trusts a block or inode reference before it has
+ * been range-checked. */
 int pfs_check(struct pfs_info *info);
+
+/* Flush the selected device. */
+int pfs_sync(void);
+
+/* Release the in-memory mount state; call pfs_sync() first to flush. */
+int pfs_unmount(void);
 
 const struct vfs_backend *pfs_backend(void);
 int pfs_last_error(void);

@@ -1,8 +1,10 @@
+#include <ascii.h>
 #include <bootinfo.h>
 #include <console.h>
 #include <pfs.h>
 #include <shell_cmds.h>
 #include <string.h>
+#include <user_fs.h>
 #include <vfs.h>
 #include <volumes.h>
 
@@ -167,6 +169,7 @@ int cmd_mount(struct shell_state *state, const struct shell_args *args)
     }
 
     if (rc == VOLUMES_EFORMAT) {
+        state->cwd = vfs_root();
         kprintf("%s is now C:, but it is not formatted "
                 "(run FORMAT C: to prepare it).\n",
                 volume->name);
@@ -182,6 +185,49 @@ int cmd_mount(struct shell_state *state, const struct shell_args *args)
     state->cwd = vfs_root();
     kprintf("%s mounted as C:, %u KiB free of %u KiB\n", volume->name,
             pfs_free_bytes() / 1024, pfs_total_bytes() / 1024);
+    return SHELL_CONTINUE;
+}
+
+int cmd_unmount(struct shell_state *state, const struct shell_args *args)
+{
+    if (args->count >= 2 && !(ascii_strieq(args->argv[1], "C:") ||
+                              ascii_strieq(args->argv[1], "C"))) {
+        kprintf("The syntax of the command is incorrect. Usage: UNMOUNT [C:]\n");
+        return SHELL_CONTINUE;
+    }
+
+    if (volumes_current() < 0) {
+        kprintf("No volume is selected; there is nothing to unmount.\n");
+        return SHELL_CONTINUE;
+    }
+
+    if (!volumes_mounted()) {
+        kprintf("Drive C: is not mounted.\n");
+        return SHELL_CONTINUE;
+    }
+
+    /* The count and the unmount must be atomic against a user process
+     * opening a handle in between. */
+    vfs_guard_enter();
+    int open = user_fs_open_count();
+    int rc = open == 0 ? volumes_unmount() : VOLUMES_OK;
+    vfs_guard_leave();
+
+    if (open > 0) {
+        kprintf("Drive C: is busy: %d open file or directory handle%s.\n",
+                open, open == 1 ? "" : "s");
+        kprintf("Close the handle%s before unmounting.\n",
+                open == 1 ? "" : "s");
+        return SHELL_CONTINUE;
+    }
+
+    if (rc != VOLUMES_OK) {
+        kprintf("Cannot unmount C: %s\n", volumes_status_string(rc));
+        return SHELL_CONTINUE;
+    }
+
+    state->cwd = VFS_INVALID;
+    kprintf("Drive C: unmounted. The volume remains selected for FORMAT C:.\n");
     return SHELL_CONTINUE;
 }
 

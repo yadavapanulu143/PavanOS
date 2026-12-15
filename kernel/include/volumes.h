@@ -74,6 +74,13 @@ int volumes_select(int index);
  */
 int volumes_mount(int index);
 
+/* Release the mounted file system without changing the selected volume.
+ * The volume stays C: so FORMAT C: can still prepare it. */
+int volumes_unmount(void);
+
+/* True when the selected volume currently has a mounted PavanFS. */
+bool volumes_mounted(void);
+
 /* First volume that may become C: at boot, or -1. */
 int volumes_default_volume(void);
 
@@ -85,6 +92,7 @@ enum {
     VOLUMES_EFULL = -2,
     VOLUMES_EFORMAT = -3,   /* no PavanFS superblock */
     VOLUMES_EPERM = -4,     /* read-only volume */
+    VOLUMES_EIO = -5,       /* device or metadata I/O failure */
 };
 
 #endif

@@ -31,12 +31,28 @@ int block_add_partition(int parent, uint32_t start_lba, uint32_t sectors,
 {
     struct block_device *parent_dev = block_device_at(parent);
 
-    if (parent_dev == 0 || sectors == 0)
+    if (parent_dev == 0 || sectors == 0 || parent_dev->is_slice)
         return BLOCK_ENODEV;
 
     if (start_lba >= parent_dev->sector_count ||
         sectors > parent_dev->sector_count - start_lba)
         return BLOCK_ERANGE;
+
+    /* Volume discovery can run again after a rescan.  Reuse the slice that
+     * already describes this partition so a mounted file system keeps
+     * pointing at the same block_device. */
+    for (int i = 0; i < BLOCK_MAX_DEVICES; i++) {
+        struct block_device *slice = &slices[i];
+
+        if (slice->name != 0 && slice->is_slice &&
+            slice->parent == parent && slice->start_lba == start_lba &&
+            slice->sector_count == sectors) {
+            slice->name = name;
+            slice->read_only = parent_dev->read_only;
+            slice->bus = parent_dev->bus;
+            return block_register(slice);
+        }
+    }
 
     for (int i = 0; i < BLOCK_MAX_DEVICES; i++) {
         struct block_device *slice = &slices[i];
@@ -184,6 +200,9 @@ int block_flush(int index)
 
     if (dev == 0)
         return BLOCK_ENODEV;
+
+    if (dev->is_slice)
+        return block_flush(dev->parent);
 
     if (dev->flush == 0)
         return BLOCK_OK;

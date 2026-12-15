@@ -590,6 +590,33 @@ void user_fs_invalidate_node(vfs_node_t node)
     }
 }
 
+int user_fs_open_count(void)
+{
+    struct proc_table *table = thread_table();
+    int count = 0;
+
+    if (table == NULL)
+        return 0;
+
+    for (uint32_t i = 0; i < PROC_MAX; i++) {
+        struct process *process = &table->slots[i];
+
+        if (process->state == PROC_FREE ||
+            (process->flags & PROC_FLAG_USER) == 0)
+            continue;
+
+        for (int fd = 0; fd < FD_MAX; fd++) {
+            const struct fd_entry *entry = &process->fds.entries[fd];
+
+            if (entry->used &&
+                (entry->kind == FD_KIND_FILE || entry->kind == FD_KIND_DIR))
+                count++;
+        }
+    }
+
+    return count;
+}
+
 void user_fs_release_all(void)
 {
     struct proc_table *table = thread_table();
