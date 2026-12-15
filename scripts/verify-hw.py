@@ -12,7 +12,7 @@ import re
 import sys
 import time
 
-from qemu_harness import BUILD, QemuSession, apply_backspaces, report
+from qemu_harness import BUILD, QemuSession, apply_backspaces, kernel_version, report
 
 PROMPT = "C:\\>"
 USB_IMAGE = os.path.join(BUILD, "hw-usb.img")
@@ -80,8 +80,8 @@ def main() -> int:
               next((l for l in serial.splitlines() if l.startswith("PCI:")), ""))
 
         chunk = run(session, "ver", "Version")
-        check("boot reports the M19 version", "Version 0.19.0" in chunk,
-              chunk.strip()[-80:])
+        check("boot reports the release version",
+              f"Version {kernel_version()}" in chunk, chunk.strip()[-80:])
         check("ACPI discovers the RSDT", "ACPI: RSDT" in serial,
               next((l for l in serial.splitlines() if l.startswith("ACPI:")), ""))
         check("ACPI discovers the MADT", "local APIC" in serial,

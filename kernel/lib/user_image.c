@@ -16,6 +16,11 @@ int user_image_validate(const struct user_image_header *header,
     if (header == NULL)
         return USER_IMAGE_EMAGIC;
 
+    /* Never touch a header field before proving the bytes are present: a
+     * four-byte file that starts with "PEXE" reaches this function. */
+    if (file_bytes < sizeof(struct user_image_header))
+        return USER_IMAGE_EBOUNDS;
+
     if (header->magic != USER_IMAGE_MAGIC)
         return USER_IMAGE_EMAGIC;
 
@@ -37,17 +42,22 @@ int user_image_validate(const struct user_image_header *header,
     if ((header->mem_size % USPACE_PAGE_SIZE) != 0)
         return USER_IMAGE_EALIGN;
 
-    if (header->text_size + header->mem_size > USPACE_IMAGE_MAX)
+    /* Check each field before adding them: a hostile header must not wrap
+     * the size limit and make the loader walk a huge, bogus text range. */
+    if (header->text_size > USPACE_IMAGE_MAX ||
+        header->mem_size > USPACE_IMAGE_MAX ||
+        header->text_size > USPACE_IMAGE_MAX - header->mem_size)
         return USER_IMAGE_ESIZE;
 
-    if (header->file_size > header->text_size + header->mem_size)
+    if (header->file_size < header->text_size ||
+        header->file_size > header->text_size + header->mem_size)
         return USER_IMAGE_ESIZE;
 
     if (file_bytes != sizeof(struct user_image_header) + header->file_size)
         return USER_IMAGE_EBOUNDS;
 
     if (header->entry < header->load_addr ||
-        header->entry >= header->load_addr + header->text_size)
+        header->entry - header->load_addr >= header->text_size)
         return USER_IMAGE_EADDR;
 
     return USER_IMAGE_OK;

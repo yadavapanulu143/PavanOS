@@ -807,7 +807,12 @@ static uint64_t sys_sleep(struct interrupt_frame *frame)
     if (hz == 0)
         hz = 100;
 
-    uint64_t ticks = (milliseconds * hz + 999u) / 1000u;
+    uint64_t ticks;
+
+    if (milliseconds > (UINT64_MAX - 999u) / hz)
+        ticks = UINT64_MAX;
+    else
+        ticks = (milliseconds * hz + 999u) / 1000u;
 
     if (milliseconds > 0 && ticks == 0)
         ticks = 1;

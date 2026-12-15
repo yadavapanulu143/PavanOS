@@ -28,6 +28,9 @@ make verify-ipc      # pipes, message queues, descriptor inheritance, pipelines
 make verify-vm       # user mmap/munmap/mprotect, guard pages, page reclaim
 make verify-hw       # PCI/ACPI/driver registry, ATA, AHCI detection, USB HID
 make verify-faults  # fault injection (#BP, #PF) must panic and halt
+make verify-usb-image # USB image on BIOS and UEFI (OVMF)
+make verify-liveusb # two UEFI boots of a disposable copy, persistence
+make release        # build/release: ISO, USB image, manifest, SHA256SUMS
 make run-disk       # interactive boot with a disk image
 make run-usb        # interactive boot with a USB stick (qemu-xhci)
 ```
@@ -102,7 +105,8 @@ user/lib/        string, memory, format (printf core), stdio (console),
                  directories), process (spawn/wait wrappers) and start
                  (shared entry/exit shim)
 tests/host/      one test binary per kernel/lib, kernel/fs or user/lib module
-tests/data/      sample.txt for the library demo image
+tests/data/      sample.txt for the library demo image and
+                 badpexe.pex for the short-header rejection test
 scripts/         qemu_harness.py, mkuser.py (PEXE/ELF tables and malformed
                  fixtures), mkfs_pfs.py (formatted images with files), and
                  verify-*.py driven by QEMU serial/sendkey (verify-storage.py
@@ -261,7 +265,21 @@ scripts/         qemu_harness.py, mkuser.py (PEXE/ELF tables and malformed
 - User images: text is RX, data and stack are RW/NX, the page below the stack
   stays unmapped, and `user_setup()`/`user_setup_elf()` are the only places
   that build a ring 3 frame (`cs 0x23`, `ss 0x1b`, `rflags 0x202`,
-  `RSP % 16 == 8`).
+  `RSP % 16 == 8`).  PEXE validation must reject `file_size < text_size` and
+  check `text_size + mem_size` without overflow before the loader allocates or
+  copies anything.
+- User heap: `SYS_HEAP_GROW` only maps at `USER_HEAP_BASE + heap_pages * page`
+  in the caller's PML4[1]; never accept a user address or a physical address
+  there.  The allocator must reject alignments larger than the heap window and
+  must not split an aligned raw block through the caller's prefix in
+  `realloc`.
+- Sleep/deadline arithmetic saturates: `SYS_SLEEP` and `sched_block_ticks()`
+  must never let `now + ticks` wrap into an immediate wake-up.
+- Release packaging is `make release`; the script validates the ISO descriptor
+  and the USB MBR/FAT32/PavanFS layout, copies only build artifacts plus
+  documentation, and writes `build/release/SHA256SUMS` and
+  `RELEASE-MANIFEST.txt`.  Never commit build media; never claim
+  bit-for-bit reproducibility because GRUB/FAT timestamps vary.
 - User heap: `SYS_HEAP_GROW` is the only way a process grows the M14 heap. It
   maps zeroed anonymous pages at `USER_HEAP_BASE + heap_pages * PAGE_SIZE`,
   never a caller-chosen address, caps at `USER_HEAP_MAX_PAGES` (16 MiB), and
@@ -274,7 +292,9 @@ scripts/         qemu_harness.py, mkuser.py (PEXE/ELF tables and malformed
   bytes, payloads are 16-byte aligned, `free()` coalesces both neighbours,
   and `realloc()` grows in place only into the following free block. A failed
   grow must leave the original block intact. `uheap_check()` must pass after
-  every demo phase.
+  every demo phase. `aligned_alloc` rejects an alignment larger than
+  `heap->max_bytes`; `realloc` on an aligned pointer moves the payload instead
+  of splitting through its prefix.
 - The allocator ignores invalid and double frees (it only bumps counters) and
   refuses zero-size `malloc`, `calloc` overflow and `realloc(ptr, 0)`; keep
   those contracts when changing the API. `malloc` lives in `user/lib/heap.c`

@@ -101,12 +101,16 @@ class Monitor:
 class QemuSession:
     """Boots an ISO headless with a serial log and a monitor socket."""
 
-    def __init__(self, iso: str, name: str = "qemu", extra_args: tuple[str, ...] = ()):
+    def __init__(self, iso: str, name: str = "qemu",
+                 extra_args: tuple[str, ...] = (), cdrom: bool = True,
+                 base_args: list[str] | tuple[str, ...] | None = None):
         self.name = name
         self.iso = os.path.abspath(iso)
         self.serial_log = os.path.join(BUILD, f"{name}-serial.log")
         self.socket_path = os.path.join(BUILD, f"{name}-monitor.sock")
         self.extra_args = list(extra_args)
+        self.cdrom = cdrom
+        self.base_args = list(base_args) if base_args is not None else list(QEMU_ARGS)
         self.proc: subprocess.Popen | None = None
         self.command: list[str] = []
         self._monitor: Monitor | None = None
@@ -117,10 +121,13 @@ class QemuSession:
             if os.path.exists(path):
                 os.unlink(path)
 
-        self.command = [
-            "qemu-system-x86_64",
-            "-cdrom", self.iso,
-            *QEMU_ARGS,
+        self.command = ["qemu-system-x86_64"]
+
+        if self.cdrom:
+            self.command += ["-cdrom", self.iso]
+
+        self.command += [
+            *self.base_args,
             "-serial", f"file:{self.serial_log}",
             "-monitor", f"unix:{self.socket_path},server,nowait",
             *self.extra_args,

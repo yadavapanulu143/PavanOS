@@ -4,7 +4,7 @@ An independent x86-64 operating system with its own kernel, its own persistent
 file system and a Windows CMD-style command shell. No GUI: the system is
 text-only, using VGA text mode and a serial console for output.
 
-**Current milestone (19): storage reliability, filesystem integrity and data protection.**
+**Current milestone (20): integration, hardware validation and the PavanOS 1.0 release candidate.**
 GRUB loads the kernel through Multiboot 1 on BIOS and Multiboot 2
 on UEFI, the boot stub switches to 64-bit long mode with a 4 GiB identity map
 and a direct map, the kernel installs its own IDT, remaps the PIC, services the
@@ -83,6 +83,17 @@ transfers recover from a bounded error with an explicit status.  `make
 verify-storage` covers four boots of one image: clean format, persistence,
 inode corruption and directory corruption, with `FORMAT C:` as the recovery
 path.
+Milestone 20 is the 1.0 release candidate: the public interfaces are frozen,
+the release bundle is built with `make release` (ISO, hybrid USB image,
+manifest and SHA-256 checksums), and the full matrix is exercised on
+disposable QEMU images.  The candidate also closes four hardening gaps found
+during the audit: a four-byte PEXE file can no longer be read past its buffer,
+PEXE headers can no longer underflow `file_size` or overflow the image size
+limit, an oversized alignment cannot move the user allocator's pointer outside
+its arena, and an enormous `SYS_SLEEP` value saturates instead of wrapping to
+an immediate wake-up.  `make verify-liveusb` boots a disposable
+copy of the USB image twice and proves that files created on the live medium
+survive the reboot.
 
 ```
 PAVANOS
@@ -685,7 +696,7 @@ kernel.
 | `USBINFO <n>` | Shows one device: descriptors, endpoints, storage statistics, controller registers |
 | `MOUNT [n]` | Lists the volumes, or mounts volume `n` as drive `C:` |
 | `UNMOUNT [C:]` | Unmounts drive `C:` after refusing if a ring 3 process has an open handle; the volume stays selected for `FORMAT C:` |
-| `VER` | Prints `PavanOS [Version 0.19.0]` |
+| `VER` | Prints `PavanOS [Version 1.0.0-rc1]` |
 | `EXIT` | Leaves the interpreter and idles the kernel |
 | `IPC` | Shows active pipes/queues and cumulative IPC counters |
 | `FIND "text"` | Prints the lines of a pipeline that contain `text` |
@@ -722,13 +733,15 @@ make verify-hw        # PCI/ACPI/driver registry, ATA, AHCI detection, USB HID
 make verify-faults    # fault-injection builds must report and halt, not reboot
 make usb-image        # build/pavanos-usb.img: hybrid MBR, GRUB BIOS + UEFI, FAT32
 make verify-usb-image # boots that image on BIOS and on UEFI (OVMF)
+make verify-liveusb   # Live USB persistence: two boots of a disposable copy
+make release          # build/release: ISO, USB image, manifest and SHA-256SUMS
 ```
 
 Writing the image to a stick and booting it: see **Live USB boot** below.
 
 | Target | Coverage |
 |---|---|
-| `test-host` | 23424 checks: keyboard translation, ring buffer, tokenizer (including `>`, `>>` and `|`), path resolution, memfs, block layer bounds/errors/partition slices/read-only devices, volume discovery and the Live USB read-only policy (ATA vs USB by bus provenance, MOUNT/FORMAT/direct-write refusal, byte-identical internal disk), PavanFS format/mount/file/dir/rename/move/disk-full/inode-exhaustion/corruption/persistence, memory map parsing (unsorted, padded, truncated, corrupt, >4 GiB, fallback), bitmap allocation (first fit, alignment, exhaustion, double free, largest run), virtual range allocation (coalescing, 2000-step randomised alloc/free), the heap (coalescing, growth, exhaustion, alignment, corruption detection, 4000-step randomised alloc/free), the process table (pid allocation and wraparound, every legal and illegal state transition, slot reuse, name rules, table exhaustion), the scheduler (FIFO queue, three-thread round robin with the fairness bound, slice accounting, sleepers waking on the right tick, blocking, wait-queue wake one/all, timeout versus event wake, killing queued and running tasks, zombie dedup, preemption lock), the intrusive wait queue (FIFO order, single membership, middle removal, destroy, stale entries), the PIT divisor arithmetic, PCI configuration addressing/BAR decoding, and USB descriptor parsing plus the mass storage CBW/CSW/SCSI command set, the user-space string/memory/formatter/conversion library (NULL handling, bounds, overlap, width/precision, truncation, tokenizer reentrancy), the user heap allocator (splitting, coalescing, alignment, growth failure, invalid and double free, overflow, fragmentation), the user VM request policy (page rounding, protection legality, overflow, range fit), page-fault error decoding, and the IPC core (pipe ring wrap, reference counts, wake flags, queue bounds and stats) |
+| `test-host` | 23597 checks: keyboard translation, ring buffer, tokenizer (including `>`, `>>` and `|`), path resolution, memfs, block layer bounds/errors/partition slices/read-only devices, volume discovery and the Live USB read-only policy (ATA vs USB by bus provenance, MOUNT/FORMAT/direct-write refusal, byte-identical internal disk), PavanFS format/mount/file/dir/rename/move/disk-full/inode-exhaustion/corruption/persistence, memory map parsing (unsorted, padded, truncated, corrupt, >4 GiB, fallback), bitmap allocation (first fit, alignment, exhaustion, double free, largest run), virtual range allocation (coalescing, 2000-step randomised alloc/free), the heap (coalescing, growth, exhaustion, alignment, corruption detection, 4000-step randomised alloc/free), the process table (pid allocation and wraparound, every legal and illegal state transition, slot reuse, name rules, table exhaustion), the scheduler (FIFO queue, three-thread round robin with the fairness bound, slice accounting, sleepers waking on the right tick, blocking, wait-queue wake one/all, timeout versus event wake, killing queued and running tasks, zombie dedup, preemption lock), the intrusive wait queue (FIFO order, single membership, middle removal, destroy, stale entries), the PIT divisor arithmetic, PCI configuration addressing/BAR decoding, and USB descriptor parsing plus the mass storage CBW/CSW/SCSI command set, the user-space string/memory/formatter/conversion library (NULL handling, bounds, overlap, width/precision, truncation, tokenizer reentrancy), the user heap allocator (splitting, coalescing, alignment, aligned reallocation, oversized alignment, growth failure, invalid and double free, overflow, fragmentation), PEXE header validation including `file_size < text_size` and size-limit overflow, the user VM request policy (page rounding, protection legality, overflow, range fit), page-fault error decoding, and the IPC core (pipe ring wrap, reference counts, wake flags, queue bounds and stats) |
 | `verify` | Serial banner, VGA text buffer via `pmemsave`, screen dump, PS/2 controller |
 | `verify-keyboard` | QEMU `sendkey` scancodes replayed from the COM1 echo |
 | `verify-shell` | 31 checks against the in-memory backend: prompt, help, all commands, quoting, errors, `CLS` verified in the VGA buffer, `EXIT` |
@@ -737,7 +750,7 @@ Writing the image to a stick and booting it: see **Live USB boot** below.
 | `verify-memory` | 32 checks: boot memory/paging/heap lines, `MEM` sections and windows, every `MEMTEST` stage, repeated runs leak nothing, 1000-page stress run, rejected parameters, and PavanFS still consistent afterwards (disposable 16 MiB image) |
 | `verify-sched` | 39 checks: scheduler boot line, `TASKLIST` (idle, main thread, boot stack), `SCHED` counters and a timer that really advances, `START` creating tasks whose tick counts grow, the shell staying responsive next to a busy loop, a blocked sleeper, an exiting task being reaped, `KILL` (running, blocked, idle, main, unknown, non-numeric, usage), stacks returned to the PMM, ABI stack alignment at entry, ten-task create/kill stress with no leak, and `HELP`/`MD`/`MEMTEST`/`VER` still working |
 | `verify-user` | 37 checks: the boot line, `USERINFO` before and after a run, `RUN` listing and rejection, `SYS_WRITE`/`GETPID`/`YIELD`/`SLEEP`/`EXIT` from ring 3, page fault and `#GP` containment, `SYS_READ` from the keyboard, two live processes with distinct CR3 values, `TASKLIST` task types, `KILL`, and page counts that stay flat across repeated runs, faults and kills |
-| `verify-elf` | 22 checks: boot counts, `RUN` listing, ELF64 `argc`/`argv`, exit status, PavanFS I/O from ELF, a ring 3 fault, all nineteen malformed ELF fixtures, file-backed `EXEC` for ELF and PEXE, missing/directory errors, and flat page counts across repeated runs |
+| `verify-elf` | 23 checks: boot counts, `RUN` listing, ELF64 `argc`/`argv`, exit status, PavanFS I/O from ELF, a ring 3 fault, all nineteen malformed ELF fixtures, file-backed `EXEC` for ELF and PEXE including a four-byte truncated PEXE, missing/directory errors, and flat page counts across repeated runs |
 | `verify-process` | 42 checks: boot counts, `SPAWN`/`WAIT`/`GETPPID`, the parent PID in `TASKLIST`, `WNOHANG`/blocking/wait-any, `ECHILD` and `EINVAL`, an ELF64 child with `argv`, three concurrent children, process-table exhaustion with every zombie reclaimed, an orphan that keeps running, file-backed `SPAWN` of PEXE and ELF, bad/missing programs, `KILL` of a blocked parent, and flat page counts |
 | `verify-libc` | 26 checks over two boots of one PavanFS image: boot counts (63 PEXE, 37 ELF64), the ten demo programs, `STRINGTEST`/`MEMTEST`/`FORMATTEST`, `ECHO` argv including a quoted argument, `CAT` content and errno text, `COUNT` line/word/byte counts, `COPY` plus `TYPE`/`DIRLIST` verification, `FILETEST`, `SPAWNDEMO` with PEXE and ELF64 children, usage exit statuses, flat page counts across three runs, `CHKDSK`, and reboot persistence |
 | `verify-heap` | 39 checks: boot counts (63 PEXE, 37 ELF64), `RUN` listing, all seven `HEAP` demos, `HEAPCHILD` with four waited children plus one orphan, two concurrent `HEAPSTRESS` instances, live heap pages in `USERINFO`, `KILL` of an allocation loop, three repeated runs with flat page counts, and the existing PEXE/ELF64 demos |
@@ -749,6 +762,8 @@ Writing the image to a stick and booting it: see **Live USB boot** below.
 | `verify-usb` | 38 checks over four boots: xHCI detection, device enumeration, `USB`/`USBINFO` output, `FORMAT` on a stick, `PAVANFS1` superblock on the image, file create/read/copy, `CHKDSK`, reboot persistence, read-only session leaves the image byte-identical, `MOUNT` switching between the ATA disk and the stick, a controller with no device attached, and live mode keeping the internal ATA disk read-only while the stick owns `C:` |
 | `verify-faults` | `#BP` and `#PF` dumps with `CR2`, halting instead of rebooting |
 | `verify-usb-image` | one image, two boots: BIOS (GRUB 2 `boot.img`/`core.img` from the MBR) and UEFI (OVMF runs `BOOTX64.EFI`), then a third UEFI boot that counts lit pixels in the firmware framebuffer, because UEFI machines have no VGA text mode |
+| `verify-liveusb` | Live USB persistence over two UEFI boots of a disposable copy: live-mode boot, `MD`/`ECHO`/`COPY` on `C:`, `CHKDSK`, then reboot and verify the file, its contents, the nested copy and a clean file system; the original release image is hashed before and after |
+| `release` | validates the ISO descriptor and the USB MBR/FAT32/PavanFS layout, copies the ISO, USB image and documentation into `build/release`, and writes `SHA256SUMS` plus `RELEASE-MANIFEST.txt` |
 
 Disk test artifacts: `build/disk-test.img` plus the per-boot serial logs
 `build/disk1-serial.log`, `build/disk2-serial.log`, `build/disk3-serial.log`;
@@ -824,7 +839,8 @@ tests/host/     test_kb_translate, test_char_queue, test_shell_parse,
                 test_usb_hid, test_uptr, test_user_image, test_elf,
                 test_ustring, test_umemory, test_uformat, test_ustdlib,
                 test_uheap, test_wait_queue
-tests/data/     sample.txt, the file the library demos read and copy
+tests/data/     sample.txt (library demo input) and badpexe.pex
+                (four-byte PEXE header used by the EXEC rejection test)
 scripts/        qemu_harness.py, mkuser.py (PEXE and ELF tables, malformed
                 fixtures), mkfs_pfs.py (formatted images with files),
                 verify-boot.py, verify-keyboard.py, verify-shell.py,
@@ -832,7 +848,8 @@ scripts/        qemu_harness.py, mkuser.py (PEXE and ELF tables, malformed
                 verify-sched.py,
                 verify-usb.py, verify-user.py, verify-elf.py,
                 verify-process.py, verify-libc.py, verify-heap.py,
-                verify-blocking.py, verify-hw.py, verify-faults.py
+                verify-blocking.py, verify-hw.py, verify-faults.py,
+                verify-liveusb.py, make-release.py
 ```
 
 ## Boot flow
@@ -1472,8 +1489,10 @@ and free-list links.
 - `realloc()` grows in place into the next free block when possible, shrinks
   in place, and otherwise allocates a new block and copies `min(old, new)`
   bytes. A failed `realloc` leaves the original block untouched;
-- `aligned_alloc()` accepts a power-of-two alignment and stores a small prefix
-  before the returned pointer so `free()` can find the real block;
+- `aligned_alloc()` accepts a power-of-two alignment no larger than the heap
+  window and stores a small prefix before the returned pointer so `free()` can
+  find the real block; `realloc()` on such a pointer moves the payload through
+  a fresh allocation instead of splitting through the prefix;
 - `malloc(0)` returns `NULL`; `realloc(ptr, 0)` frees and returns `NULL`;
   `free(NULL)` is a no-op;
 - a pointer that is not a live allocation (outside the heap, inside a block or
@@ -1556,8 +1575,9 @@ checks that the free page count is unchanged after every scenario.
   shrink and no per-allocation `mprotect` (only mapping-level protection);
 - the allocator is not thread safe because a PavanOS process has one thread;
 - fragmentation is not compacted, only coalesced;
-- `aligned_alloc` accepts power-of-two alignments only and does not implement
-  `posix_memalign`.
+- `aligned_alloc` accepts power-of-two alignments only, up to the 16 MiB heap
+  size; a larger alignment returns `NULL`.  It does not implement
+  `posix_memalign` or `memalign`.
 
 ## Inter-process communication
 
@@ -2236,7 +2256,7 @@ window.
   the stack has an explicit guard page.
 - `malloc` is first-fit and single-threaded; it coalesces but does not compact,
   so a pathological alloc/free pattern can fragment the heap below its peak.
-  `aligned_alloc` accepts power-of-two alignments only.
+  `aligned_alloc` accepts power-of-two alignments up to the 16 MiB heap size.
 - No floating point in kernel threads: the build uses `-mgeneral-regs-only`, and
   no FPU/SSE state is saved on a context switch.
 - `MEMTEST` covers the allocators, not concurrency.
@@ -2268,12 +2288,28 @@ window.
   written after boot needs a reboot. FAT partitions (the `36 MiB` ESP of the
   USB image, `usb0p1`) are listed but read-only: PavanFS cannot use them and
   must not overwrite the firmware payload.
+- Release media are not bit-for-bit reproducible: GRUB standalone images and
+  the FAT32 metadata carry timestamps and tool-version-dependent layout.
+  `make release` therefore publishes exact SHA-256 checksums in
+  `build/release/SHA256SUMS`; compare those, not a rebuild.
+- `aligned_alloc` accepts a power-of-two alignment no larger than the heap
+  window (16 MiB).  A larger alignment returns `NULL` instead of trying to
+  place a pointer outside the arena.  There is still no `posix_memalign`,
+  `memalign` or `reallocarray` alias.
+- The Live USB image is unsigned, so UEFI Secure Boot must be disabled.  The
+  image is an MBR disk with a FAT32 boot partition and a PavanFS data
+  partition; GPT-only firmware or a machine that refuses legacy USB-HDD
+  booting needs a BIOS/UEFI compatibility setting.
+- The 1.0 release remains single-CPU, has no networking, no signals, no
+  `fork`/`execve`, no shared memory, no file-backed mappings and no swap.  The
+  user heap grows to a 16 MiB ceiling and is reclaimed only when the process
+  exits.
 
 ## Next milestone
 
-Milestone 18 is complete; the next milestone must be approved first. Natural
-candidates: an AHCI/SATA driver with real hardware tests, ACPI interrupt and
-power-management support, a USB HID mouse and report-descriptor parser, a
-background HID polling task for ring 3 input, `SYS_LSEEK`/`SYS_TRUNCATE`, heap
-shrinking and `mremap`, file-backed mappings, signals, or a non-blocking
-`poll`/`select` over console, pipe and queue descriptors.
+Milestone 20 completes the 1.0 release candidate.  Do not begin Milestone 21
+without explicit approval.  Natural candidates for the 1.x line: an
+AHCI/SATA driver with real hardware tests, ACPI interrupt and power-management
+support, a USB HID mouse and report-descriptor parser, `SYS_LSEEK` and
+`SYS_TRUNCATE`, heap shrinking and `mremap`, file-backed mappings, signals,
+or a non-blocking `poll`/`select` over console, pipe and queue descriptors.

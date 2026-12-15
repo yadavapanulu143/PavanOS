@@ -5,6 +5,7 @@
 .DEFAULT_GOAL := all
 
 BUILD        := build
+VERSION      := $(shell sed -n 's/.*PAVANOS_VERSION "\(.*\)"/\1/p' kernel/include/version.h)
 KERNEL_ELF   := $(BUILD)/kernel.elf
 ISO          := $(BUILD)/pavanos.iso
 ISO_ROOT     := $(BUILD)/iso
@@ -112,7 +113,8 @@ TEST_BIN    := $(BUILD)/tests
 	fault-iso verify-faults usb run-usb \
 	test test-host test-qemu disk disk-fresh run-disk clean
 .PHONY:     verify-user verify-userfs verify-elf verify-process verify-libc \
-        verify-heap verify-blocking verify-ipc verify-vm verify-hw
+        verify-heap verify-blocking verify-ipc verify-vm verify-hw \
+        verify-liveusb release
 
 all: kernel
 
@@ -246,12 +248,13 @@ $(BUILD)/elf_images.o: $(ELF_GEN)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(ELF_TEST_IMG): $(ELF_IMAGES) $(ELF_FIXTURE_IMAGES) \
-	$(USER_BUILD)/hello.pex scripts/mkfs_pfs.py
+	$(USER_BUILD)/hello.pex tests/data/badpexe.pex scripts/mkfs_pfs.py
 	@python3 scripts/mkfs_pfs.py $@ 32768 \
 	ELFHELLO.ELF=$(ELF_BUILD)/elfhello.elf \
 	ELFARGS.ELF=$(ELF_BUILD)/elfargs.elf \
 	ELFINVALID.ELF=$(ELF_BUILD)/elfbadarch.elf \
-	HELLO.PEX=$(USER_BUILD)/hello.pex
+	HELLO.PEX=$(USER_BUILD)/hello.pex \
+	BADPEXE.PEX=tests/data/badpexe.pex
 
 $(PROCESS_TEST_IMG): $(USER_BUILD)/childsleep.pex $(ELF_BUILD)/elfargs.elf \
 	kernel/include/version.h scripts/mkfs_pfs.py
@@ -294,6 +297,15 @@ usb-image: $(USB_IMAGE)
 
 verify-usb-image: $(USB_IMAGE)
 	python3 scripts/verify-usb-image.py $(USB_IMAGE)
+
+# Live USB persistence: boot the release image twice from a disposable copy.
+verify-liveusb: $(USB_IMAGE)
+	python3 scripts/verify-liveusb.py $(USB_IMAGE)
+
+# Assemble the release bundle and checksums under build/release.
+release: $(ISO) $(USB_IMAGE) RELEASE-NOTES.md
+	python3 scripts/make-release.py --iso $(ISO) --usb $(USB_IMAGE) \
+		--version $(VERSION) --out $(BUILD)/release
 
 # Boot the USB image itself: BIOS as an IDE disk, UEFI as a stick on xHCI.
 run-usb-image: $(USB_IMAGE)
@@ -599,7 +611,8 @@ verify-vm: $(ISO)
 verify-process: $(ISO) $(PROCESS_TEST_IMG)
 	python3 scripts/verify-process.py $(ISO) $(PROCESS_TEST_IMG)
 
-test-qemu: $(ISO) $(ELF_TEST_IMG) $(PROCESS_TEST_IMG) $(LIBC_TEST_IMG)
+test-qemu: $(ISO) $(ELF_TEST_IMG) $(PROCESS_TEST_IMG) $(LIBC_TEST_IMG) \
+        $(USB_IMAGE)
 	python3 scripts/verify-boot.py $(ISO)
 	python3 scripts/verify-keyboard.py $(ISO)
 	python3 scripts/verify-shell.py $(ISO)
@@ -618,6 +631,8 @@ test-qemu: $(ISO) $(ELF_TEST_IMG) $(PROCESS_TEST_IMG) $(LIBC_TEST_IMG)
 	python3 scripts/verify-blocking.py $(ISO)
 	python3 scripts/verify-ipc.py $(ISO)
 	python3 scripts/verify-vm.py $(ISO)
+	python3 scripts/verify-usb-image.py $(USB_IMAGE)
+	python3 scripts/verify-liveusb.py $(USB_IMAGE)
 	$(MAKE) fault-iso
 	python3 scripts/verify-faults.py $(BUILD)/fault/pavanos.iso $(BUILD)/fault-pf/pavanos.iso
 

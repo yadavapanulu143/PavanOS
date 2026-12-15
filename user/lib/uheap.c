@@ -411,6 +411,12 @@ void *uheap_realloc(struct uheap *heap, void *ptr, size_t size)
     if (block == NULL || block->state != UHEAP_USED)
         return NULL;
 
+    /* An aligned pointer sits after a prefix inside the raw block.  Growing
+     * or shrinking that block in place would split through the caller's
+     * pointer, so move the payload through a fresh allocation instead. */
+    bool aligned_pointer =
+        (uint64_t)(uintptr_t)ptr !=
+        (uint64_t)(uintptr_t)block + sizeof(struct uheap_block);
     uint64_t payload = align_up((uint64_t)size, UHEAP_ALIGN);
     uint64_t total = sizeof(struct uheap_block) + payload;
 
@@ -418,6 +424,19 @@ void *uheap_realloc(struct uheap *heap, void *ptr, size_t size)
         total = UHEAP_MIN_BLOCK;
 
     uint64_t old_user = block->user_size;
+
+    if (aligned_pointer) {
+        void *fresh = uheap_alloc(heap, size);
+
+        if (fresh == NULL)
+            return NULL;
+
+        uint64_t copy = old_user < size ? old_user : size;
+
+        memcpy(fresh, ptr, (size_t)copy);
+        uheap_free(heap, ptr);
+        return fresh;
+    }
 
     if (total <= block->size) {
         if (block->size - total >= UHEAP_MIN_BLOCK)
@@ -481,7 +500,10 @@ void *uheap_aligned_alloc(struct uheap *heap, size_t alignment, size_t size)
     if (alignment <= UHEAP_ALIGN)
         return uheap_alloc(heap, size);
 
-    if (size > (uint64_t)-1 - alignment - sizeof(struct uheap_block) -
+    /* The alignment gap is carved out of this heap, so an alignment larger
+     * than the arena can only produce an address outside it. */
+    if (alignment > heap->max_bytes ||
+        size > (uint64_t)-1 - alignment - sizeof(struct uheap_block) -
                    UHEAP_ALIGN)
         return NULL;
 
@@ -490,9 +512,25 @@ void *uheap_aligned_alloc(struct uheap *heap, size_t alignment, size_t size)
     if (raw == NULL)
         return NULL;
 
-    uint64_t address = align_up((uint64_t)(uintptr_t)raw, alignment);
+    uint64_t raw_address = (uint64_t)(uintptr_t)raw;
+    uint64_t address = align_up(raw_address, alignment);
 
-    if (address == (uint64_t)(uintptr_t)raw)
+    if (address < raw_address) {
+        uheap_free(heap, raw);
+        return NULL;
+    }
+
+    /* The raw allocation was larger than the caller asked for; account for
+     * the usable payload, not the alignment slack. */
+    struct uheap_block *raw_block = block_from_pointer(heap, raw);
+    uint64_t raw_requested = raw_block->user_size;
+
+    if (raw_requested > size) {
+        heap->used_bytes -= raw_requested - size;
+        raw_block->user_size = size;
+    }
+
+    if (address == raw_address)
         return raw;
 
     struct uheap_align_prefix *prefix =

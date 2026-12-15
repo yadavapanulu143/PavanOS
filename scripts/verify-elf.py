@@ -184,6 +184,11 @@ def main() -> int:
               "HELLO: hello from ring 3" in chunk
               and "HELLO exited with status 0" in chunk, "")
 
+        chunk = send_command(session, "exec C:\\BADPEXE.PEX",
+                             "image is truncated")
+        check("EXEC rejects a four-byte PEXE file before reading a header",
+              "BADPEXE: image is truncated" in chunk, "")
+
         chunk = send_command(session, "exec C:\\MISSING.ELF",
                              "cannot find the file")
         check("EXEC reports a missing file",

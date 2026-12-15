@@ -126,11 +126,37 @@ int main(void)
     CHECK(user_image_validate(&header, file_bytes_for(&header)) ==
           USER_IMAGE_ESIZE);
 
+    /* A file_size smaller than the text range would underflow the data
+     * length in the loader. */
+    header = valid_header();
+    header.file_size = 100;
+    CHECK(user_image_validate(&header, file_bytes_for(&header)) ==
+          USER_IMAGE_ESIZE);
+
+    /* Arithmetic around the size limit must reject, not wrap. */
+    header = valid_header();
+    header.text_size = (uint64_t)-4096;
+    header.mem_size = 4096;
+    header.file_size = 0;
+    CHECK(user_image_validate(&header, file_bytes_for(&header)) ==
+          USER_IMAGE_ESIZE);
+
+    header = valid_header();
+    header.mem_size = (uint64_t)-4096;
+    CHECK(user_image_validate(&header, file_bytes_for(&header)) ==
+          USER_IMAGE_ESIZE);
+
     /* Truncated payload: fewer bytes present than the header claims. */
     header = valid_header();
     CHECK(user_image_validate(&header, file_bytes_for(&header) - 1) ==
           USER_IMAGE_EBOUNDS);
     CHECK(user_image_validate(&header, sizeof(header)) ==
+          USER_IMAGE_EBOUNDS);
+
+    /* A short file must not be read as a complete header. */
+    header = valid_header();
+    CHECK(user_image_validate(&header, 0) == USER_IMAGE_EBOUNDS);
+    CHECK(user_image_validate(&header, sizeof(header) - 1) ==
           USER_IMAGE_EBOUNDS);
 
     /* NULL and error strings. */

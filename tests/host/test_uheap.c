@@ -245,6 +245,44 @@ static void test_aligned(void)
     CHECK(uheap_used(&heap) == 0);
 }
 
+static void test_aligned_realloc(void)
+{
+    struct uheap heap;
+    struct fake_grow grow;
+
+    fresh_heap(&heap, &grow, ARENA_PAGES, -1);
+
+    /* An alignment larger than the arena cannot produce a valid pointer. */
+    CHECK(uheap_aligned_alloc(&heap, (size_t)1 << 63, 32) == NULL);
+    CHECK(uheap_check(&heap));
+
+    unsigned char *block = uheap_aligned_alloc(&heap, 256, 128);
+
+    CHECK(block != NULL);
+    CHECK(((uintptr_t)block % 256) == 0);
+
+    for (int i = 0; i < 128; i++)
+        block[i] = (unsigned char)i;
+
+    unsigned char *grown = uheap_realloc(&heap, block, 512);
+
+    CHECK(grown != NULL);
+
+    for (int i = 0; i < 128; i++)
+        CHECK(grown[i] == (unsigned char)i);
+
+    unsigned char *shrunk = uheap_realloc(&heap, grown, 32);
+
+    CHECK(shrunk != NULL);
+
+    for (int i = 0; i < 32; i++)
+        CHECK(shrunk[i] == (unsigned char)i);
+
+    uheap_free(&heap, shrunk);
+    CHECK(uheap_check(&heap));
+    CHECK(uheap_used(&heap) == 0);
+}
+
 static void test_coalesce(void)
 {
     struct uheap heap;
@@ -408,6 +446,7 @@ int main(void)
     test_calloc();
     test_realloc();
     test_aligned();
+    test_aligned_realloc();
     test_coalesce();
     test_fragmentation();
     test_invalid();

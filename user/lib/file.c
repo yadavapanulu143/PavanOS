@@ -1,9 +1,10 @@
 /*
  * File streams over the ring 3 file system calls.
  *
- * There is no user-space heap, so streams come from a fixed pool. Every
- * process owns its own copy of the pool (the loader maps a private data page
- * per process), which is what keeps file state per process.
+ * Streams come from a fixed pool rather than the heap so a failed malloc
+ * cannot break console I/O. Every process owns its own copy of the pool (the
+ * loader maps a private data page per process), which is what keeps file
+ * state per process.
  */
 
 #include <ufile.h>

@@ -264,7 +264,14 @@ int sched_block_ticks(struct scheduler *sched, uint64_t ticks, uint64_t now)
     if (ticks == 0)
         return SCHED_OK;
 
-    sched->current->wake_tick = now + ticks;
+    uint64_t deadline = now + ticks;
+
+    /* A sleep longer than the tick counter can express must not wrap and
+     * wake immediately.  UINT64_MAX is the "no timer wake" sentinel. */
+    if (deadline < now)
+        deadline = UINT64_MAX;
+
+    sched->current->wake_tick = deadline;
     sched->current->wait_timed_out = false;
     sched->current->state = PROC_BLOCKED;
     return SCHED_OK;
