@@ -3,6 +3,7 @@
 #include <console.h>
 #include <idt.h>
 #include <io.h>
+#include <pf.h>
 #include <pic.h>
 #include <stdint.h>
 
@@ -73,8 +74,19 @@ static void exception_panic(const struct interrupt_frame *frame)
     kprintf("  RSP=%p SS=0x%x\n",
             (void *)(uintptr_t)frame->rsp, (unsigned)frame->ss);
 
-    if (vector == 14)
+    if (vector == 14) {
+        struct pf_info info = pf_decode(frame->error_code);
+
         kprintf("  CR2=%p (faulting address)\n", (void *)(uintptr_t)read_cr2());
+        kprintf("  page fault: %s, %s, %s\n", pf_kind_string(&info),
+                pf_access_string(&info),
+                info.user ? "user access" : "supervisor access");
+
+        if (info.reserved)
+            kprintf("  page fault: reserved bit set\n");
+        if (info.instruction)
+            kprintf("  page fault: instruction fetch\n");
+    }
 
     kprintf("  System halted. Reset or power off the machine.\n");
 

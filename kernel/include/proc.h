@@ -79,8 +79,9 @@ struct process {
     uint64_t user_entry;      /* first instruction in ring 3                   */
     uint64_t user_image_size; /* flat image size in bytes                      */
     uint64_t user_stack_top;
-    uint64_t user_pages;      /* user pages owned (image, data, stack, heap)   */
+    uint64_t user_pages;      /* user pages owned (image, stack, heap, mmap)   */
     uint64_t heap_pages;      /* pages committed to the user heap window       */
+    uint64_t vm_pages;        /* pages committed to the anonymous mmap window  */
     uint32_t parent_pid;      /* creator pid, 0 when orphaned                  */
     uint32_t wait_pid;        /* BLOCKED in WAIT: target pid or PROC_WAIT_ANY  */
     uint64_t wait_status_ptr; /* user address that receives the exit status    */

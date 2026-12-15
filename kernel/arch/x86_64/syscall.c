@@ -643,6 +643,162 @@ static uint64_t sys_heap_grow(struct process *process,
     return sys_return(frame, (int64_t)process->heap_pages);
 }
 
+static int vm_syscall_error(int status)
+{
+    switch (status) {
+    case USPACE_OK:
+        return 0;
+    case USPACE_ENOMEM:
+        return -SYS_ENOMEM;
+    case USPACE_EPERM:
+        return -SYS_EPERM;
+    case USPACE_EEXIST:
+        return -SYS_EEXIST;
+    case USPACE_EINVAL:
+    case USPACE_ENOTMAPPED:
+    default:
+        return -SYS_EINVAL;
+    }
+}
+
+static bool copy_to_user(struct process *process, uint64_t pointer,
+                         const void *source, uint64_t length)
+{
+    struct uspace *space = (struct uspace *)process->space;
+    const unsigned char *input = source;
+
+    if (length == 0)
+        return true;
+
+    if (!uspace_user_range(space, pointer, length, true))
+        return false;
+
+    while (length > 0) {
+        uint64_t phys = 0;
+
+        if (!uspace_translate(space, pointer, &phys, NULL))
+            return false;
+
+        uint64_t chunk = USPACE_PAGE_SIZE -
+                         (pointer & (USPACE_PAGE_SIZE - 1u));
+
+        if (chunk > length)
+            chunk = length;
+
+        memcpy(phys_to_virt(phys), input, chunk);
+        pointer += chunk;
+        input += chunk;
+        length -= chunk;
+    }
+
+    return true;
+}
+
+/* SYS_MMAP: map zeroed anonymous pages in the per-process mmap window.
+ * A non-zero address is an exact fixed request; zero lets the kernel choose.
+ * The kernel never accepts an arbitrary physical address or a kernel virtual
+ * address here. */
+static uint64_t sys_mmap(struct process *process, struct interrupt_frame *frame)
+{
+    struct uspace *space = (struct uspace *)process->space;
+    uint64_t address = frame->rdi;
+    uint64_t length = frame->rsi;
+    uint64_t raw_prot = frame->rdx;
+    uint32_t prot = (uint32_t)raw_prot;
+    uint64_t flags = frame->r10;
+
+    if (space == NULL || flags != 0 || length == 0 || raw_prot > UINT32_MAX)
+        return sys_return(frame, -SYS_EINVAL);
+
+    uint64_t out = 0;
+    int rc = uspace_map_anon(space, address, length, prot, address != 0, &out);
+
+    if (rc != USPACE_OK)
+        return sys_return(frame, vm_syscall_error(rc));
+
+    process->user_pages = space->user_pages;
+    process->vm_pages = space->mmap_pages;
+    return sys_return(frame, (int64_t)out);
+}
+
+static uint64_t sys_munmap(struct process *process,
+                           struct interrupt_frame *frame)
+{
+    struct uspace *space = (struct uspace *)process->space;
+    uint64_t address = frame->rdi;
+    uint64_t length = frame->rsi;
+
+    if (space == NULL || length == 0)
+        return sys_return(frame, -SYS_EINVAL);
+
+    int rc = uspace_unmap_anon(space, address, length);
+
+    if (rc != USPACE_OK)
+        return sys_return(frame, vm_syscall_error(rc));
+
+    process->user_pages = space->user_pages;
+    process->vm_pages = space->mmap_pages;
+    return sys_return(frame, 0);
+}
+
+static uint64_t sys_mprotect(struct process *process,
+                             struct interrupt_frame *frame)
+{
+    struct uspace *space = (struct uspace *)process->space;
+    uint64_t address = frame->rdi;
+    uint64_t length = frame->rsi;
+    uint64_t raw_prot = frame->rdx;
+    uint32_t prot = (uint32_t)raw_prot;
+
+    if (space == NULL || length == 0 || raw_prot > UINT32_MAX)
+        return sys_return(frame, -SYS_EINVAL);
+
+    int rc = uspace_protect_anon(space, address, length, prot);
+
+    if (rc != USPACE_OK)
+        return sys_return(frame, vm_syscall_error(rc));
+
+    process->user_pages = space->user_pages;
+    return sys_return(frame, 0);
+}
+
+static uint64_t sys_vm_info(struct process *process,
+                            struct interrupt_frame *frame)
+{
+    struct uspace *space = (struct uspace *)process->space;
+    uint64_t pointer = frame->rdi;
+
+    if (space == NULL)
+        return sys_return(frame, -SYS_EINVAL);
+
+    struct user_vm_info info;
+
+    memset(&info, 0, sizeof(info));
+    info.page_size = USPACE_PAGE_SIZE;
+    info.heap_base = USPACE_HEAP_BASE;
+    info.heap_pages = process->heap_pages;
+    info.heap_max_pages = USPACE_HEAP_MAX_PAGES;
+    info.mmap_base = USPACE_MMAP_BASE;
+    info.mmap_pages = space->mmap_pages;
+    info.mmap_max_pages = USPACE_MMAP_MAX_PAGES;
+    info.mmap_free_bytes = vrange_free_bytes(&space->mmap);
+    info.mmap_largest_free = vrange_largest_free(&space->mmap);
+    info.mmap_mappings = space->mmap_mappings;
+    info.stack_base = USPACE_STACK_BASE;
+    info.stack_top = USPACE_STACK_TOP;
+    info.stack_guard = USPACE_STACK_GUARD;
+    info.user_pages = space->user_pages;
+    info.table_pages = space->table_pages;
+    info.map_calls = space->map_calls;
+    info.unmap_calls = space->unmap_calls;
+    info.protect_calls = space->protect_calls;
+
+    if (!copy_to_user(process, pointer, &info, sizeof(info)))
+        return sys_return(frame, -SYS_EFAULT);
+
+    return sys_return(frame, 0);
+}
+
 static uint64_t sys_sleep(struct interrupt_frame *frame)
 {
     uint64_t milliseconds = frame->rdi;
@@ -797,6 +953,18 @@ uint64_t syscall_dispatch(struct interrupt_frame *frame)
 
     case SYS_HEAP_GROW:
         return sys_heap_grow(process, frame);
+
+    case SYS_MMAP:
+        return sys_mmap(process, frame);
+
+    case SYS_MUNMAP:
+        return sys_munmap(process, frame);
+
+    case SYS_MPROTECT:
+        return sys_mprotect(process, frame);
+
+    case SYS_VM_INFO:
+        return sys_vm_info(process, frame);
 
     case SYS_YIELD:
         frame->rax = 0;

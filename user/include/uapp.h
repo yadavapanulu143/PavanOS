@@ -24,6 +24,7 @@
 #include <ustring.h>
 #include <ufile.h>
 #include <uipc.h>
+#include <uvm.h>
 #include <usys.h>
 
 #endif

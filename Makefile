@@ -67,7 +67,9 @@ USER_PROGS  := hello getpid yield sleeper exiter faulter privtest kwrite \
 	blockread waitdemo multiwait readtimeout killwait inputstress \
 	schedwait orphanread \
 	pipedemo pipestress pipeblock mqdemo ipcdemo ipcfail pipechild \
-	pipedrain pipeproducer pipecat pipeidle
+	pipedrain pipeproducer pipecat pipeidle \
+	vmtest maptest unmaptest protecttest nxfault guardtest \
+	memisolation memchild vmstress vmchurn
 USER_IMAGES := $(patsubst %,$(USER_BUILD)/%.pex,$(USER_PROGS))
 USER_GEN    := $(BUILD)/user_images.c
 
@@ -110,7 +112,7 @@ TEST_BIN    := $(BUILD)/tests
 	fault-iso verify-faults usb run-usb \
 	test test-host test-qemu disk disk-fresh run-disk clean
 .PHONY: verify-user verify-userfs verify-elf verify-process verify-libc \
-        verify-heap verify-blocking verify-ipc
+        verify-heap verify-blocking verify-ipc verify-vm
 
 all: kernel
 
@@ -402,7 +404,7 @@ HOST_TESTS := $(TEST_BIN)/test_kb_translate $(TEST_BIN)/test_char_queue \
 	$(TEST_BIN)/test_ustring $(TEST_BIN)/test_umemory \
 	$(TEST_BIN)/test_uformat $(TEST_BIN)/test_ustdlib \
 	$(TEST_BIN)/test_uheap $(TEST_BIN)/test_wait_queue \
-	$(TEST_BIN)/test_ipc
+	$(TEST_BIN)/test_ipc $(TEST_BIN)/test_vm_policy $(TEST_BIN)/test_pf
 
 test-host: $(HOST_TESTS)
 	@for test in $(HOST_TESTS); do echo "== $$test"; $$test || exit 1; done
@@ -523,6 +525,14 @@ $(TEST_BIN)/test_ipc: tests/host/test_ipc.c kernel/lib/ipc.c \
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
 
+$(TEST_BIN)/test_vm_policy: tests/host/test_vm_policy.c kernel/lib/vm_policy.c
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
+
+$(TEST_BIN)/test_pf: tests/host/test_pf.c kernel/lib/pf.c
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
+
 $(TEST_BIN)/test_pit: tests/host/test_pit.c
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
@@ -553,6 +563,10 @@ verify-blocking: $(ISO)
 verify-ipc: $(ISO)
 	python3 scripts/verify-ipc.py $(ISO)
 
+# User virtual memory: anonymous mappings, protection and guard pages.
+verify-vm: $(ISO)
+	python3 scripts/verify-vm.py $(ISO)
+
 # Parent/child processes: SPAWN, WAIT, orphans and reaping.
 verify-process: $(ISO) $(PROCESS_TEST_IMG)
 	python3 scripts/verify-process.py $(ISO) $(PROCESS_TEST_IMG)
@@ -573,6 +587,7 @@ test-qemu: $(ISO) $(ELF_TEST_IMG) $(PROCESS_TEST_IMG) $(LIBC_TEST_IMG)
 	python3 scripts/verify-heap.py $(ISO)
 	python3 scripts/verify-blocking.py $(ISO)
 	python3 scripts/verify-ipc.py $(ISO)
+	python3 scripts/verify-vm.py $(ISO)
 	$(MAKE) fault-iso
 	python3 scripts/verify-faults.py $(BUILD)/fault/pavanos.iso $(BUILD)/fault-pf/pavanos.iso
 

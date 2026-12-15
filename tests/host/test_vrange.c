@@ -93,6 +93,28 @@ int main(void)
     vrange_init(&range, BASE, 4096);
     CHECK(vrange_alloc(&range, 8192, 4096, &base) == VRANGE_ENOMEM);
 
+
+    /* Exact allocation, lookup and ownership queries. */
+    vrange_init(&range, BASE, 64 * 4096);
+    CHECK(vrange_find(&range, 8192, 4096, &base) == VRANGE_OK);
+    CHECK(base == BASE);
+    CHECK(vrange_alloc_at(&range, base, 8192) == VRANGE_OK);
+    CHECK(vrange_is_allocated(&range, BASE, 8192));
+    CHECK(vrange_alloc_at(&range, BASE + 8192, 4096) == VRANGE_OK);
+    CHECK(vrange_is_allocated(&range, BASE, 12288));
+    CHECK(!vrange_is_allocated(&range, BASE, 16384));
+    CHECK(vrange_alloc_at(&range, BASE + 8192, 4096) == VRANGE_ENOMEM);
+    CHECK(vrange_alloc_at(&range, BASE, 4096) == VRANGE_ENOMEM);
+    CHECK(vrange_find(&range, 4096, 4096, &base) == VRANGE_OK);
+    CHECK(base == BASE + 12288);
+    CHECK(vrange_free(&range, BASE, 8192) == VRANGE_OK);
+    CHECK(vrange_free(&range, BASE + 8192, 4096) == VRANGE_OK);
+    CHECK(range.count == 1);
+    CHECK(vrange_free_bytes(&range) == 64 * 4096);
+    CHECK(vrange_find(NULL, 4096, 4096, &base) == VRANGE_EINVAL);
+    CHECK(vrange_alloc_at(NULL, BASE, 4096) == VRANGE_EINVAL);
+    CHECK(!vrange_is_allocated(NULL, BASE, 4096));
+
     /* Randomised alloc/free: the bookkeeping must stay exact and the free
      * list must never hold overlapping ranges. */
     vrange_init(&range, BASE, 128 * 4096);

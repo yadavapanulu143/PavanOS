@@ -254,6 +254,14 @@ int vmm_map(struct vmm_space *space, uint64_t virt, uint64_t phys, uint64_t flag
     if (space == NULL)
         return VMM_EINVAL;
 
+    /* Kernel windows are supervisor-only; W^X is enforced for user pages. */
+    if ((flags & VMM_USER) != 0 ||
+        (flags & ~(VMM_PRESENT | VMM_WRITE | VMM_USER | VMM_PWT |
+                   VMM_PCD | VMM_GLOBAL | VMM_NX)) != 0) {
+        stats.refused++;
+        return VMM_EINVAL;
+    }
+
     int rc = check_request(virt, VMM_CAP_MAP);
 
     if (rc != VMM_OK) {
@@ -329,6 +337,10 @@ int vmm_map_range(struct vmm_space *space, uint64_t virt, uint64_t phys,
     if (pages == 0 || pages > (UINT64_MAX / VMM_PAGE_SIZE))
         return VMM_EINVAL;
 
+    if (virt > UINT64_MAX - pages * VMM_PAGE_SIZE ||
+        phys > UINT64_MAX - pages * VMM_PAGE_SIZE)
+        return VMM_EINVAL;
+
     for (uint64_t i = 0; i < pages; i++) {
         int rc = vmm_map(space, virt + i * VMM_PAGE_SIZE,
                          phys + i * VMM_PAGE_SIZE, flags);
@@ -345,7 +357,8 @@ int vmm_map_range(struct vmm_space *space, uint64_t virt, uint64_t phys,
 
 int vmm_unmap_range(struct vmm_space *space, uint64_t virt, uint64_t pages)
 {
-    if (pages == 0)
+    if (pages == 0 || pages > (UINT64_MAX / VMM_PAGE_SIZE) ||
+        virt > UINT64_MAX - pages * VMM_PAGE_SIZE)
         return VMM_EINVAL;
 
     for (uint64_t i = 0; i < pages; i++) {
@@ -357,6 +370,73 @@ int vmm_unmap_range(struct vmm_space *space, uint64_t virt, uint64_t pages)
         (void)vmm_unmap(space, virt + i * VMM_PAGE_SIZE);
 
     return VMM_OK;
+}
+
+int vmm_protect_range(struct vmm_space *space, uint64_t virt, uint64_t pages,
+                      uint64_t flags)
+{
+    if (space == NULL || pages == 0 || pages > (UINT64_MAX / VMM_PAGE_SIZE) ||
+        virt > UINT64_MAX - pages * VMM_PAGE_SIZE)
+        return VMM_EINVAL;
+
+    if ((flags & VMM_USER) != 0 ||
+        (flags & ~(VMM_PRESENT | VMM_WRITE | VMM_USER | VMM_PWT |
+                   VMM_PCD | VMM_GLOBAL | VMM_NX)) != 0)
+        return VMM_EINVAL;
+
+    for (uint64_t i = 0; i < pages; i++) {
+        uint64_t address = virt + i * VMM_PAGE_SIZE;
+
+        int rc = check_request(address, VMM_CAP_MAP);
+
+        if (rc != VMM_OK) {
+            stats.refused++;
+            return rc;
+        }
+
+        bool failed = false;
+        uint64_t *pte = pte_for(space, address, false, &failed);
+
+        if (pte == NULL || (*pte & VMM_PRESENT) == 0)
+            return VMM_ENOTMAPPED;
+    }
+
+    for (uint64_t i = 0; i < pages; i++) {
+        uint64_t address = virt + i * VMM_PAGE_SIZE;
+        bool failed = false;
+        uint64_t *pte = pte_for(space, address, false, &failed);
+
+        if (pte == NULL || (*pte & VMM_PRESENT) == 0)
+            return VMM_ENOTMAPPED;
+
+        *pte = (*pte & VMM_ADDR_MASK) | VMM_PRESENT |
+               (flags & ~VMM_ADDR_MASK);
+        invlpg(address);
+    }
+
+    stats.protects++;
+    return VMM_OK;
+}
+
+int vmm_find_free_region(const char *window_name, uint64_t size, uint64_t align,
+                         uint64_t *virt)
+{
+    if (!vmm_ready || window_name == NULL || virt == NULL || size == 0 ||
+        align == 0 || (align & (align - 1u)) != 0)
+        return VMM_EINVAL;
+
+    for (uint32_t i = 0; i < window_count; i++) {
+        if (strcmp(window_name, windows[i].name) != 0)
+            continue;
+
+        int rc = vrange_find(&windows[i].ranges, size, align, virt);
+
+        return rc == VRANGE_OK ? VMM_OK
+                               : (rc == VRANGE_EINVAL ? VMM_EINVAL
+                                                      : VMM_ENOMEM);
+    }
+
+    return VMM_EINVAL;
 }
 
 int vmm_translate(struct vmm_space *space, uint64_t virt, uint64_t *phys)
@@ -450,7 +530,7 @@ int vmm_window_free(const char *window_name, uint64_t virt, uint64_t size)
 
 int vmm_map_mmio(uint64_t phys, uint64_t size, void **virt)
 {
-    if (virt == NULL || size == 0)
+    if (virt == NULL || size == 0 || size > UINT64_MAX - (VMM_PAGE_SIZE - 1))
         return VMM_EINVAL;
 
     uint64_t pages = (size + VMM_PAGE_SIZE - 1) / VMM_PAGE_SIZE;
@@ -475,7 +555,7 @@ int vmm_map_mmio(uint64_t phys, uint64_t size, void **virt)
 
 int vmm_unmap_area(uint64_t virt, uint64_t size)
 {
-    if (size == 0)
+    if (size == 0 || size > UINT64_MAX - (VMM_PAGE_SIZE - 1))
         return VMM_EINVAL;
 
     virt &= ~(uint64_t)(VMM_PAGE_SIZE - 1);
@@ -497,7 +577,7 @@ int vmm_unmap_area(uint64_t virt, uint64_t size)
 
 int vmm_lazy_alloc(uint64_t pages, uint64_t *virt)
 {
-    if (pages == 0 || virt == NULL)
+    if (pages == 0 || virt == NULL || pages > UINT64_MAX / VMM_PAGE_SIZE)
         return VMM_EINVAL;
 
     uint32_t slot = VMM_MAX_LAZY;
@@ -590,7 +670,7 @@ bool vmm_handle_page_fault(uint64_t address, uint64_t error_code)
         }
 
         if (vmm_map(&kernel_space, page, (uint64_t)(uintptr_t)memory,
-                    VMM_WRITE) != VMM_OK) {
+                    VMM_WRITE | VMM_NX) != VMM_OK) {
             pmm_free_pages(memory, 1);
             stats.refused++;
             return false;

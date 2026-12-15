@@ -24,6 +24,7 @@ make verify-libc    # user library: strings, formatting, files, spawn, reboot
 make verify-heap    # user heap: malloc/calloc/realloc, fragmentation, KILL
 make verify-blocking # blocking SYS_READ, wait queues, timeouts, Ctrl+C
 make verify-ipc      # pipes, message queues, descriptor inheritance, pipelines
+make verify-vm       # user mmap/munmap/mprotect, guard pages, page reclaim
 make verify-faults  # fault injection (#BP, #PF) must panic and halt
 make run-disk       # interactive boot with a disk image
 make run-usb        # interactive boot with a USB stick (qemu-xhci)
@@ -68,6 +69,7 @@ kernel/mm/       pmm (physical policy), vmm (paging), kheap, dma, uspace
                  (per-process address spaces)
 kernel/lib/      pure helpers: kstring, ascii, path, shell_parse, char_queue,
                  memmap, physmap, vrange, heap, proc, sched, wait_queue,
+                 pf (page-fault error decode), vm_policy (user VM requests),
                  ipc (pipes and message queues), pci (config space),
                  usb (descriptors), usb_msc (CBW/CSW/SCSI),
                  uptr (user pointer arithmetic), user_image (PEXE header),
@@ -83,19 +85,21 @@ user/            user.ld, elf.ld, elf_start.S, runtime.c/h (syscall wrappers)
                  scripts/mkuser.py and linked in as user_images.c and
                  elf_images.c)
 user/include/    public library headers: usys.h, ustring.h, umemory.h,
-                 ustdio.h, ustdlib.h, uheap.h, uipc.h, ufile.h, uprocess.h,
-                 ustart.h, uapp.h
+                 ustdio.h, ustdlib.h, uheap.h, uvm.h, uipc.h, ufile.h,
+                 uprocess.h, ustart.h, uapp.h
 user/lib/        string, memory, format (printf core), stdio (console),
                  stdlib (conversions, uerrstr, abort), heap (malloc/free
-                 wrappers), uheap (boundary-tag allocator), ipc (pipes,
-                 queues and descriptor inheritance), file (streams,
+                 wrappers), uheap (boundary-tag allocator), uvm (anonymous
+                 mappings and protection), ipc (pipes, queues and descriptor
+                 inheritance), file (streams,
                  directories), process (spawn/wait wrappers) and start
                  (shared entry/exit shim)
 tests/host/      one test binary per kernel/lib, kernel/fs or user/lib module
 tests/data/      sample.txt for the library demo image
 scripts/         qemu_harness.py, mkuser.py (PEXE/ELF tables and malformed
                  fixtures), mkfs_pfs.py (formatted images with files), and
-                 verify-*.py driven by QEMU serial/sendkey
+                 verify-*.py driven by QEMU serial/sendkey (verify-vm.py for
+                 mmap/mprotect/guard-page coverage)
 ```
 
 ## Invariants
@@ -141,6 +145,34 @@ scripts/         qemu_harness.py, mkuser.py (PEXE/ELF tables and malformed
   copied from the kernel PML4 at creation. Never map below
   `0x0000008000000000` for a process and never trust a user pointer without
   `uspace_user_range()`.
+- User address layout: text at `0x0000008000000000`, one private data page at
+  `0x0000008000100000`, four stack pages ending at `0x0000008000200000`, one
+  unmapped stack guard at `0x00000080001FB000`, heap at
+  `0x0000008000400000` (16 MiB), anonymous mmap at `0x0000008010000000`
+  (64 MiB). Keep the regions disjoint and never map the guard page.
+- `SYS_MMAP`/`SYS_MUNMAP`/`SYS_MPROTECT` only accept the anonymous mmap
+  window. `SYS_MMAP` requires `USER_PROT_READ`, rejects W+X, requires a
+  page-aligned exact address when non-zero, and reserves `flags == 0`.
+  `SYS_MUNMAP`/`SYS_MPROTECT` require a complete live mapping, never a hole or
+  a range spanning two mappings. There is no physical-address or arbitrary
+  kernel-virtual mapping call.
+- `uspace_map_page()` rejects writable pages without `USPACE_NX` and refuses
+  the stack guard. `uspace_protect_pages()` only changes leaf flags and must
+  `invlpg` when the space is active. `uspace_unmap_pages()` pre-checks every
+  page before freeing anything, then prunes empty PT/PD/PDPT pages.
+- `prune_tables()` must pass the **physical** address of a page-table page to
+  `pmm_free_pages()`. The direct-map pointer from `phys_to_virt()` silently
+  drops the page, which leaked one page table per mmap-using process.
+- `SYS_VM_INFO` copies `struct user_vm_info` through `copy_to_user()` after
+  `uspace_user_range()` validates the whole destination. The struct is public
+  ABI; keep `kernel/include/user_abi.h` and `user/include/uvm.h` in sync.
+- Page-fault error decoding lives in `kernel/lib/pf.c`. Ring 3 faults report
+  vector, RIP, CR2, protection/not-present, read/write/instruction and user/
+  supervisor access, plus the stack-guard class. A fault while reporting a
+  fault halts instead of recursing; the process exits with `-(int)vector`.
+- `user/lib/uvm.c` is a thin wrapper over the three syscalls; it must not add a
+  second allocator or a hosted libc dependency. `malloc` remains the M14
+  boundary-tag allocator.
 - `pmm_alloc_pages()`/`pmm_free_pages()` speak *physical* addresses (the low
   4 GiB are identity mapped); `phys_to_virt()` is only for touching the direct
   map. Passing a direct-map pointer to `pmm_free_pages()` silently drops the
@@ -179,10 +211,12 @@ scripts/         qemu_harness.py, mkuser.py (PEXE/ELF tables and malformed
   stays unmapped, and `user_setup()`/`user_setup_elf()` are the only places
   that build a ring 3 frame (`cs 0x23`, `ss 0x1b`, `rflags 0x202`,
   `RSP % 16 == 8`).
-- User heap: `SYS_HEAP_GROW` is the only way a process gains memory. It maps
-  zeroed anonymous pages at `USER_HEAP_BASE + heap_pages * PAGE_SIZE`, never a
-  caller-chosen address, caps at `USER_HEAP_MAX_PAGES` (16 MiB), and rolls
-  every page back on failure. `proc->heap_pages` is the accounting source;
+- User heap: `SYS_HEAP_GROW` is the only way a process grows the M14 heap. It
+  maps zeroed anonymous pages at `USER_HEAP_BASE + heap_pages * PAGE_SIZE`,
+  never a caller-chosen address, caps at `USER_HEAP_MAX_PAGES` (16 MiB), and
+  rolls every page back on failure. `mmap` is a separate 64 MiB window; do not
+  turn `SYS_HEAP_GROW` into an arbitrary mapper. `proc->heap_pages` is the
+  accounting source;
   `uspace_destroy()` frees the pages with the rest of PML4[1], so an exit, a
   fault, KILL or a reaped zombie returns them to the PMM.
 - `user/lib/uheap.c` is a first-fit boundary-tag allocator. Headers are 64

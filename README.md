@@ -73,7 +73,7 @@ Memory: 255 MiB usable, 65407 pages of 4 KiB, 65053 free
 Paging: 4 KiB pages, 4 windows, NX enabled
 Heap: 68 KiB mapped, 68 KiB free
 Tasks: round-robin, 100 Hz timer, 3 tick slice
-User mode: ring 3, int 0x80, 90 user programs (53 PEXE, 37 ELF64), per-process page tables
+User mode: ring 3, int 0x80, 100 user programs (63 PEXE, 37 ELF64), per-process page tables
 Disk: ATA PIO QEMU HARDDISK, 32768 sectors (16384 KiB)
 Filesystem: PavanFS, 16370 KiB free of 16371 KiB
 C:\>
@@ -220,11 +220,13 @@ int vmm_translate(struct vmm_space *space, uint64_t virt, uint64_t *phys);
 int vmm_map_range(...);  int vmm_unmap_range(...);
 ```
 
-Flags cover present/writable/user/global, `PCD`/`PWT` for device memory and `NX`
-(the kernel enables `EFER.NXE` at boot). Missing intermediate tables are
-allocated from the PMM and zeroed on demand; a large-page entry is reported as
-an error instead of being silently split. `vmm_translate()` understands 2 MiB
-and 1 GiB entries, so it also resolves addresses in the boot identity map.
+Flags cover present/writable/global, `PCD`/`PWT` for device memory and `NX`
+(the kernel enables `EFER.NXE` at boot); the kernel window API rejects
+`VMM_USER`, because user leaves are built by `uspace_map_page()`. Missing
+intermediate tables are allocated from the PMM and zeroed on demand; a
+large-page entry is reported as an error instead of being silently split.
+`vmm_translate()` understands 2 MiB and 1 GiB entries, so it also resolves
+addresses in the boot identity map.
 
 Safety is structural rather than advisory. Before touching a page table entry,
 `vmm_map()`/`vmm_unmap()` require all of:
@@ -645,7 +647,7 @@ kernel.
 | `USB [rescan]` | Lists the xHCI controller, the attached devices and the volumes |
 | `USBINFO <n>` | Shows one device: descriptors, endpoints, storage statistics, controller registers |
 | `MOUNT [n]` | Lists the volumes, or mounts volume `n` as drive `C:` |
-| `VER` | Prints `PavanOS [Version 0.16.0]` |
+| `VER` | Prints `PavanOS [Version 0.17.0]` |
 | `EXIT` | Leaves the interpreter and idles the kernel |
 | `IPC` | Shows active pipes/queues and cumulative IPC counters |
 | `FIND "text"` | Prints the lines of a pipeline that contain `text` |
@@ -675,6 +677,7 @@ make verify-libc      # user library: strings, formatting, files, spawn, reboot
 make verify-heap      # user heap: malloc/calloc/realloc, fragmentation, KILL, leaks
 make verify-blocking  # blocking SYS_READ, wait queues, timeouts, Ctrl+C, orphans
 make verify-ipc       # pipes, message queues, descriptor inheritance, pipelines
+make verify-vm        # user mmap, mprotect, guard pages, NX and page reclaim
 make verify-usb       # xHCI + USB stick: enumeration, FORMAT, files, reboot, MOUNT
 make verify-faults    # fault-injection builds must report and halt, not reboot
 make usb-image        # build/pavanos-usb.img: hybrid MBR, GRUB BIOS + UEFI, FAT32
@@ -685,7 +688,7 @@ Writing the image to a stick and booting it: see **Live USB boot** below.
 
 | Target | Coverage |
 |---|---|
-| `test-host` | 23098 checks: keyboard translation, ring buffer, tokenizer (including `>`, `>>` and `|`), path resolution, memfs, block layer bounds/errors/partition slices/read-only devices, volume discovery and the Live USB read-only policy (ATA vs USB by bus provenance, MOUNT/FORMAT/direct-write refusal, byte-identical internal disk), PavanFS format/mount/file/dir/rename/move/disk-full/inode-exhaustion/corruption/persistence, memory map parsing (unsorted, padded, truncated, corrupt, >4 GiB, fallback), bitmap allocation (first fit, alignment, exhaustion, double free, largest run), virtual range allocation (coalescing, 2000-step randomised alloc/free), the heap (coalescing, growth, exhaustion, alignment, corruption detection, 4000-step randomised alloc/free), the process table (pid allocation and wraparound, every legal and illegal state transition, slot reuse, name rules, table exhaustion), the scheduler (FIFO queue, three-thread round robin with the fairness bound, slice accounting, sleepers waking on the right tick, blocking, wait-queue wake one/all, timeout versus event wake, killing queued and running tasks, zombie dedup, preemption lock), the intrusive wait queue (FIFO order, single membership, middle removal, destroy, stale entries), the PIT divisor arithmetic, PCI configuration addressing/BAR decoding, and USB descriptor parsing plus the mass storage CBW/CSW/SCSI command set, the user-space string/memory/formatter/conversion library (NULL handling, bounds, overlap, width/precision, truncation, tokenizer reentrancy), the user heap allocator (splitting, coalescing, alignment, growth failure, invalid and double free, overflow, fragmentation), and the IPC core (pipe ring wrap, reference counts, wake flags, queue bounds and stats) |
+| `test-host` | 23170 checks: keyboard translation, ring buffer, tokenizer (including `>`, `>>` and `|`), path resolution, memfs, block layer bounds/errors/partition slices/read-only devices, volume discovery and the Live USB read-only policy (ATA vs USB by bus provenance, MOUNT/FORMAT/direct-write refusal, byte-identical internal disk), PavanFS format/mount/file/dir/rename/move/disk-full/inode-exhaustion/corruption/persistence, memory map parsing (unsorted, padded, truncated, corrupt, >4 GiB, fallback), bitmap allocation (first fit, alignment, exhaustion, double free, largest run), virtual range allocation (coalescing, 2000-step randomised alloc/free), the heap (coalescing, growth, exhaustion, alignment, corruption detection, 4000-step randomised alloc/free), the process table (pid allocation and wraparound, every legal and illegal state transition, slot reuse, name rules, table exhaustion), the scheduler (FIFO queue, three-thread round robin with the fairness bound, slice accounting, sleepers waking on the right tick, blocking, wait-queue wake one/all, timeout versus event wake, killing queued and running tasks, zombie dedup, preemption lock), the intrusive wait queue (FIFO order, single membership, middle removal, destroy, stale entries), the PIT divisor arithmetic, PCI configuration addressing/BAR decoding, and USB descriptor parsing plus the mass storage CBW/CSW/SCSI command set, the user-space string/memory/formatter/conversion library (NULL handling, bounds, overlap, width/precision, truncation, tokenizer reentrancy), the user heap allocator (splitting, coalescing, alignment, growth failure, invalid and double free, overflow, fragmentation), the user VM request policy (page rounding, protection legality, overflow, range fit), page-fault error decoding, and the IPC core (pipe ring wrap, reference counts, wake flags, queue bounds and stats) |
 | `verify` | Serial banner, VGA text buffer via `pmemsave`, screen dump, PS/2 controller |
 | `verify-keyboard` | QEMU `sendkey` scancodes replayed from the COM1 echo |
 | `verify-shell` | 31 checks against the in-memory backend: prompt, help, all commands, quoting, errors, `CLS` verified in the VGA buffer, `EXIT` |
@@ -695,10 +698,11 @@ Writing the image to a stick and booting it: see **Live USB boot** below.
 | `verify-user` | 37 checks: the boot line, `USERINFO` before and after a run, `RUN` listing and rejection, `SYS_WRITE`/`GETPID`/`YIELD`/`SLEEP`/`EXIT` from ring 3, page fault and `#GP` containment, `SYS_READ` from the keyboard, two live processes with distinct CR3 values, `TASKLIST` task types, `KILL`, and page counts that stay flat across repeated runs, faults and kills |
 | `verify-elf` | 22 checks: boot counts, `RUN` listing, ELF64 `argc`/`argv`, exit status, PavanFS I/O from ELF, a ring 3 fault, all nineteen malformed ELF fixtures, file-backed `EXEC` for ELF and PEXE, missing/directory errors, and flat page counts across repeated runs |
 | `verify-process` | 42 checks: boot counts, `SPAWN`/`WAIT`/`GETPPID`, the parent PID in `TASKLIST`, `WNOHANG`/blocking/wait-any, `ECHILD` and `EINVAL`, an ELF64 child with `argv`, three concurrent children, process-table exhaustion with every zombie reclaimed, an orphan that keeps running, file-backed `SPAWN` of PEXE and ELF, bad/missing programs, `KILL` of a blocked parent, and flat page counts |
-| `verify-libc` | 26 checks over two boots of one PavanFS image: boot counts (53 PEXE, 37 ELF64), the ten demo programs, `STRINGTEST`/`MEMTEST`/`FORMATTEST`, `ECHO` argv including a quoted argument, `CAT` content and errno text, `COUNT` line/word/byte counts, `COPY` plus `TYPE`/`DIRLIST` verification, `FILETEST`, `SPAWNDEMO` with PEXE and ELF64 children, usage exit statuses, flat page counts across three runs, `CHKDSK`, and reboot persistence |
-| `verify-heap` | 39 checks: boot counts, `RUN` listing, all seven `HEAP` demos, `HEAPCHILD` with four waited children plus one orphan, two concurrent `HEAPSTRESS` instances, live heap pages in `USERINFO`, `KILL` of an allocation loop, three repeated runs with flat page counts, and the existing PEXE/ELF64 demos |
+| `verify-libc` | 26 checks over two boots of one PavanFS image: boot counts (63 PEXE, 37 ELF64), the ten demo programs, `STRINGTEST`/`MEMTEST`/`FORMATTEST`, `ECHO` argv including a quoted argument, `CAT` content and errno text, `COUNT` line/word/byte counts, `COPY` plus `TYPE`/`DIRLIST` verification, `FILETEST`, `SPAWNDEMO` with PEXE and ELF64 children, usage exit statuses, flat page counts across three runs, `CHKDSK`, and reboot persistence |
+| `verify-heap` | 39 checks: boot counts (63 PEXE, 37 ELF64), `RUN` listing, all seven `HEAP` demos, `HEAPCHILD` with four waited children plus one orphan, two concurrent `HEAPSTRESS` instances, live heap pages in `USERINFO`, `KILL` of an allocation loop, three repeated runs with flat page counts, and the existing PEXE/ELF64 demos |
 | `verify-blocking` | 41 checks: `VER`/`RUN` listing, `BLOCKREAD` blocks before input and wakes with bounded latency, partial reads, zero-length and invalid buffers, repeated reads, `MULTIWAIT` with two waiters and exclusive consumption, `READTIMEOUT` timeouts and event wake, `SCHED` blocks/wakes/timeouts and idle CPU, a child running while its parent is blocked, three `INPUTSTRESS` cycles, Ctrl+C killing a blocked heap holder, an orphaned blocked child, `KILL` of a blocked `WAIT` parent, existing PEXE/ELF64 input, and flat page counts |
 | `verify-ipc` | 22 checks: M16 version, `RUN` listing, `PIPEDEMO`, `IPCDEMO`, `MQDEMO`, `PIPESTRESS`, `PIPEBLOCK`, `IPCFAIL`, all four `|` pipeline shapes (`help | pipecat` included), `PIPEIDLE` blocked in a read then `KILL`, active IPC objects back to zero, no user process left, flat page counts after repeated runs, and the existing PEXE/ELF64 images |
+| `verify-vm` | 26 checks: M17 version, boot counts, `RUN` listing, `VMTEST`, `MAPTEST`, `UNMAPTEST`, `VMSTRESS` (800 mappings), `MEMISOLATION` with a child, `KILL` of the `VMCHURN` mmap loop, read-only write fault, NX instruction-fetch fault, stack-guard fault, shell survival, repeated runs with a flat free page count, and existing PEXE/ELF64 images |
 | `verify-userfs` | 27 checks over two boots of one PavanFS image: `FORMAT`, `FCREATE`, `FREAD`, `FAPPEND`, `FDIR`, `FSTAT`, `FREMOVE`, `FERRORS`, two concurrent `FMULTI` processes, `FHOLD` exiting with an open descriptor, `DEL` invalidating another process's handle, repeated runs leaving pages and blocks unchanged, `CHKDSK`, and reboot persistence |
 | `verify-usb` | 38 checks over four boots: xHCI detection, device enumeration, `USB`/`USBINFO` output, `FORMAT` on a stick, `PAVANFS1` superblock on the image, file create/read/copy, `CHKDSK`, reboot persistence, read-only session leaves the image byte-identical, `MOUNT` switching between the ATA disk and the stick, a controller with no device attached, and live mode keeping the internal ATA disk read-only while the stick owns `C:` |
 | `verify-faults` | `#BP` and `#PF` dumps with `CR2`, halting instead of rebooting |
@@ -995,14 +999,16 @@ mapped.
 Every process owns one PML4. The kernel half is copied from the kernel PML4 at
 creation time; the sub-tables are shared by pointer, so a mapping the kernel
 makes later inside its four windows is visible everywhere. PML4[1] belongs to
-the process and holds exactly three regions:
+the process and holds these regions:
 
 | Range | Contents | Flags |
 |---|---|---|
 | `0x0000008000000000` | program text | present, user, NX off |
 | `0x0000008000100000` | one private data page, zeroed | present, write, user, NX |
 | `0x0000008000200000` | top of the stack, four pages below it | present, write, user, NX |
-| `0x00000080001F0000` | stack guard, never mapped | - |
+| `0x00000080001FB000` | stack guard, never mapped | - |
+| `0x0000008000400000` | user heap, grows upward | present, write, user, NX |
+| `0x0000008010000000` | anonymous `mmap` window | user; RW/NX or RX |
 
 Everything below `0x0000008000000000` stays supervisor: the identity map, the
 direct map and the kernel windows. `uspace_user_range()` walks the process's
@@ -1299,6 +1305,7 @@ then calls `SYS_EXIT`; `abort()` skips them and exits 134.
 | `<uheap.h>` | `struct uheap`, `uheap_init`, `uheap_alloc`, `uheap_calloc`, `uheap_realloc`, `uheap_aligned_alloc`, `uheap_free`, `uheap_check` and the raw grow callback |
 | `<ufile.h>` | `FILE`, `fopen`, `fclose`, `fread`, `fwrite`, `fgetc`, `fputc`, `fgets`, `fputs`, `feof`, `ferror`, `clearerr`, `ftell`, `fflush`, `remove`, `mkdir`, `ustat`, `ufile_errno`, `opendir`, `readdir`, `closedir` |
 | `<uprocess.h>` | `ugetpid`, `ugetppid`, `uspawn`, `uwaitpid`, `uwait`, `usleep_ms`, `uyield`, `UWAIT_NOHANG` |
+| `<uvm.h>` | `umap`, `umunmap`, `uprotect`, `uvm_info`, `UPROT_*`, `struct user_vm_info` |
 | `<ustart.h>` | `uapp_main`, `uatexit`, `uexit` |
 | `<uapp.h>` | umbrella header for applications |
 
@@ -1320,7 +1327,7 @@ Contract notes:
   `ftell` reports the sequential offset; there is no `fseek` (see
   Limitations);
 - streams and directory handles come from fixed pools (8 `FILE`, 4 `UDIR` per
-  process) because there is no user heap;
+  process) so a program cannot exhaust its heap by opening files;
 - `ufile_errno()` returns the negated `SYS_*` code of the last failed file
   operation.
 
@@ -1496,8 +1503,9 @@ checks that the free page count is unchanged after every scenario.
 - the heap only grows: `free()` coalesces but does not return pages, so a
   process keeps its peak mapping until it exits. `SYS_HEAP_SHRINK` is the
   obvious next call;
-- the maximum is 16 MiB per process and there is no `mmap`, no `sbrk`, no
-  guard page between the heap and the stack, and no per-allocation `mprotect`;
+- the maximum is 16 MiB per process; anonymous mappings use the separate
+  64 MiB `mmap` window described below, but there is no `sbrk`, no heap
+  shrink and no per-allocation `mprotect` (only mapping-level protection);
 - the allocator is not thread safe because a PavanOS process has one thread;
 - fragmentation is not compacted, only coalesced;
 - `aligned_alloc` accepts power-of-two alignments only and does not implement
@@ -1614,6 +1622,150 @@ long uspawn_fds(const char *program, const char *const *argv,
 `pipe_write()` loops over `SYS_PIPE_WRITE` until the whole buffer is written;
 `pipe_write_some()` exposes the first partial count. The raw wrappers
 (`sys_pipe*`, `sys_dup*`, `sys_mq*`, `sys_spawn_fds`) live in `<usys.h>`.
+
+## Advanced virtual memory and protection
+
+Milestone 17 adds anonymous mappings, mapping-level protection and explicit
+guard-page diagnostics without changing the M14 heap allocator. The heap still
+serves `malloc`; `mmap` serves large or separately protected regions.
+
+### Design
+
+The kernel exposes a fixed per-process window, not an arbitrary virtual-address
+mapper. A user request names a length and optional exact address inside
+`USER_MMAP_BASE..USER_MMAP_BASE + USER_MMAP_MAX_SIZE`; the kernel chooses the
+physical pages with `pmm_alloc_pages()`, zeroes them and maps them only into the
+caller's PML4. A process can never supply a physical address, a kernel virtual
+address or an address belonging to another process.
+
+The window is disjoint from the image, private data page, stack and heap:
+
+| Region | Base | Limit |
+|---|---|---|
+| program text | `0x0000008000000000` | below the data page |
+| private data | `0x0000008000100000` | one page |
+| stack | `0x00000080001FC000` | four pages, top at `0x0000008000200000` |
+| stack guard | `0x00000080001FB000` | one unmapped page |
+| user heap | `0x0000008000400000` | `USER_HEAP_MAX_SIZE` (16 MiB) |
+| anonymous mmap | `0x0000008010000000` | `USER_MMAP_MAX_SIZE` (64 MiB) |
+
+`USER_MMAP_BASE`, `USER_MMAP_MAX_PAGES` and the `USER_PROT_*` bits live in
+`kernel/include/user_abi.h`; `kernel/include/uspace.h` repeats them as
+`USPACE_MMAP_*` and adds compile-time assertions that the regions cannot
+overlap.
+
+### Kernel interface
+
+| Call | Arguments | Result |
+|---|---|---|
+| `SYS_MMAP` (34) | `rdi=addr`, `rsi=length`, `rdx=prot`, `r10=flags` | mapping address, or `-SYS_*` |
+| `SYS_MUNMAP` (35) | `rdi=addr`, `rsi=length` | 0, or `-SYS_*` |
+| `SYS_MPROTECT` (36) | `rdi=addr`, `rsi=length`, `rdx=prot` | 0, or `-SYS_*` |
+| `SYS_VM_INFO` (37) | `rdi=struct user_vm_info *` | 0, or `-SYS_EFAULT` |
+
+`SYS_MMAP` treats a non-zero address as an exact fixed request; zero lets the
+kernel choose. `flags` is reserved and must be zero. `length` is rounded up to
+4 KiB pages. `prot` must contain `USER_PROT_READ`; `USER_PROT_WRITE` and
+`USER_PROT_EXEC` are mutually exclusive. The kernel rejects zero length,
+overflow, a page count above `USER_MMAP_MAX_PAGES`, an unaligned fixed address,
+a fixed range outside the window and a range overlapping an existing mapping.
+`SYS_MUNMAP` and `SYS_MPROTECT` accept only a complete live mapping created by
+`SYS_MMAP`; a hole, a stale range or a range that spans two mappings is
+rejected.
+
+`SYS_VM_INFO` returns the public `struct user_vm_info`: heap and mmap bases and
+page counts, free and largest-free mmap bytes, live mapping count, stack and
+guard addresses, total user and page-table pages, and cumulative map/unmap/
+protect counters. The structure is copied with `copy_to_user()` after
+`uspace_user_range()` validates the destination.
+
+The old `SYS_HEAP_GROW` interface is unchanged. Heap pages are always RW/NX;
+mmap pages are RW/NX or RX, never RWX. `uspace_map_page()` rejects a writable
+page without `USPACE_NX`; the kernel `vmm_map()` path rejects `VMM_USER` so no
+user page can be built through the kernel window API.
+
+### User API
+
+`<uvm.h>` is the public allocator-independent mapping API:
+
+```c
+#include <uvm.h>
+
+void *umap(void *addr, size_t length, int prot); /* NULL on failure */
+int   umunmap(void *addr, size_t length);        /* 0 or negative SYS_* */
+int   uprotect(void *addr, size_t length, int prot);
+int   uvm_info(struct user_vm_info *info);
+```
+
+`UPROT_READ`, `UPROT_WRITE` and `UPROT_EXEC` alias the ABI bits. A non-NULL
+address is fixed; NULL asks the kernel to choose. The library does not add a
+hosted libc dependency or a second heap: `malloc` remains the M14 allocator.
+Use `malloc` for small objects and `umap` for a page-aligned region with its
+own protection or lifetime.
+
+### Page tables, protection and cleanup
+
+The user half uses 4 KiB leaf PTEs. `uspace_map_page()` allocates intermediate
+tables with the user bit set, rejects supervisor-only intermediate entries,
+and refuses to map the stack guard. `uspace_protect_pages()` changes only the
+leaf flags and invalidates the current TLB entries with `invlpg`. `munmap`
+requires every page in the range to be mapped, frees the physical pages,
+zeroes the PTEs and prunes empty PT/PD/PDPT pages. Pruning frees the *physical*
+table address; passing the direct-map pointer would silently drop the page.
+
+Every process's `struct uspace` owns its PML4, page tables and all mapped
+pages. `uspace_destroy()` is the single release path used by normal exit,
+`SYS_EXIT` with an error, a ring 3 fault, `KILL` and reaping a zombie. It frees
+the user pages, every page-table page and the PML4, then `kfree()`s the
+descriptor. Parent exit does not share the mapping with children: a child has
+its own PML4, so orphan cleanup and `WAIT` cannot double-free a parent's heap.
+
+### Fault diagnostics
+
+`kernel/lib/pf.c` decodes the page-fault error code into present/write/user,
+reserved, instruction-fetch, protection-key, shadow-stack and SGX bits. A ring 3
+fault prints the vector, RIP, CR2, decoded access (`protection violation,
+write, user access` or `not present, instruction fetch, user access`) and an
+address class. The stack guard is reported as `stack guard page (stack
+overflow)`; kernel/supervisor addresses are reported separately. The process
+exits with `-(int)vector` (so a page fault is `-14`) and the kernel continues.
+A fault while reporting another fault halts instead of recursing.
+
+### Demonstration programs
+
+| Program | What it shows |
+|---|---|
+| `VMTEST` | map, zero fill, write/read, protect, unmap, invalid requests, counters |
+| `MAPTEST` | exact fixed mappings, overlap rejection, zero fill, unmap |
+| `UNMAPTEST` | middle unmap, hole rejection, reuse, double-unmap rejection |
+| `VMSTRESS` | 100 rounds of 8 map/fill/unmap cycles, 800 mappings, baseline restored |
+| `PROTECTTEST` | a read-only page must fault on a ring 3 write |
+| `NXFAULT` | executing an NX page must fault on instruction fetch |
+| `GUARDTEST` | writing the stack guard must fault as a stack overflow |
+| `MEMISOLATION` | parent and child map the same virtual address, different physical pages |
+| `MEMCHILD` | the child half of `MEMISOLATION` |
+| `VMCHURN` | test fixture: map/fill/unmap forever so `KILL` cleanup can be checked |
+
+`make verify-vm` boots the ISO, runs the successful demos, checks each fault
+report and the shell's survival, repeats `VMTEST`/`VMSTRESS` and verifies that
+the free page count is unchanged, then runs an existing PEXE and ELF64 image.
+
+### Limitations
+
+- the heap still only grows; `SYS_HEAP_SHRINK` and `mremap` do not exist;
+- anonymous mappings only: no file-backed, shared or device mappings, no
+  `fork` inheritance and no demand paging beyond the existing test window;
+- `mprotect` is limited to the mmap window, so a user cannot change text,
+  stack or heap permissions;
+- the mmap window is 64 MiB per process and the heap is 16 MiB; both are
+  virtual limits, while physical memory is the real limit;
+- there is no `MAP_FIXED_NOREPLACE`/`MAP_ANONYMOUS` flag word; a non-zero
+  address is the fixed form and `flags` must be zero;
+- no guard page is inserted at the end of the heap or between two mmap
+  regions; the stack guard is the explicit one;
+- page-table pruning reclaims empty tables, but the process keeps its PML4
+  until exit;
+- the kernel stack still has a canary, not a guard page.
 
 ## User file system access
 
@@ -1880,8 +2032,9 @@ window.
   linker, no shared library and no loader for a running process.
 - The user half is 512 GiB at a fixed base with a fixed layout: the
   program's `PT_LOAD` segments below the private data page, then one private
-  data page, a four page stack and the 16 MiB heap window. There is no `brk`,
-  no `mmap`, no shared mapping and no way to choose a virtual address; the heap
+  data page, a four page stack, a 16 MiB heap and a 64 MiB anonymous mmap
+  window. There is no `brk`, no shared mapping, no file-backed mapping and no
+  way to choose an address outside the mmap window; the heap
   grows upward only and never shrinks until the process exits.
 - `SYS_READ` blocks on the keyboard wait queue; when `stdin_fd` names a pipe
   it blocks on that pipe instead. `SYS_READ_TIMEOUT` adds an absolute PIT
@@ -1916,8 +2069,8 @@ window.
   `RUN`/`SPAWN` are asynchronous and are not pipeline stages.
 - The user heap only grows: `free()` coalesces but never unmaps pages, so a
   process keeps its peak mapping (up to 16 MiB) until it exits. There is no
-  `mmap`, no `sbrk`, no `SYS_HEAP_SHRINK` and no guard page between the heap and
-  the stack.
+  `sbrk`, no `SYS_HEAP_SHRINK`, no `mremap` and no guard page at the heap end;
+  the stack has an explicit guard page.
 - `malloc` is first-fit and single-threaded; it coalesces but does not compact,
   so a pathological alloc/free pattern can fragment the heap below its peak.
   `aligned_alloc` accepts power-of-two alignments only.
@@ -1952,9 +2105,10 @@ window.
 
 ## Next milestone
 
-Milestone 16 is complete; the next milestone must be approved first. Natural
+Milestone 17 is complete; the next milestone must be approved first. Natural
 candidates: `SYS_LSEEK` and `SYS_TRUNCATE` to remove the file API limitations
-above, heap shrinking (`SYS_HEAP_SHRINK`) and a real `mmap`, signals and a user
-`KILL`/`EXEC` pair, partition-aware volumes (`mount 1` selecting `usb0p2`
-instead of the whole stick), named pipes or UNIX-style sockets, or a
-non-blocking `poll`/`select` over console, pipe and queue descriptors.
+above, heap shrinking (`SYS_HEAP_SHRINK`) and `mremap`, file-backed or shared
+mappings, signals and a user `KILL`/`EXEC` pair, partition-aware volumes
+(`mount 1` selecting `usb0p2` instead of the whole stick), named pipes or
+UNIX-style sockets, or a non-blocking `poll`/`select` over console, pipe and
+queue descriptors.

@@ -157,6 +157,109 @@ int vrange_free(struct vrange *range, uint64_t base, uint64_t size)
     return VRANGE_OK;
 }
 
+
+int vrange_find(const struct vrange *range, uint64_t size, uint64_t align,
+                uint64_t *out_base)
+{
+    if (range == NULL || out_base == NULL)
+        return VRANGE_EINVAL;
+
+    if (size == 0 || !power_of_two(align) || align == 0)
+        return VRANGE_EINVAL;
+
+    if ((range->base & (align - 1)) != 0 && align > 1)
+        return VRANGE_EINVAL;
+
+    for (uint32_t i = 0; i < range->count; i++) {
+        const struct vrange_slot *slot = &range->free[i];
+        uint64_t candidate;
+
+        if (!align_up(slot->base, align, &candidate))
+            continue;
+
+        if (candidate < slot->base)
+            continue;
+
+        uint64_t skip = candidate - slot->base;
+
+        if (skip >= slot->size || slot->size - skip < size)
+            continue;
+
+        *out_base = candidate;
+        return VRANGE_OK;
+    }
+
+    return VRANGE_ENOMEM;
+}
+
+int vrange_alloc_at(struct vrange *range, uint64_t base, uint64_t size)
+{
+    if (range == NULL || size == 0)
+        return VRANGE_EINVAL;
+
+    if (!vrange_contains(range, base, size))
+        return VRANGE_EINVAL;
+
+    for (uint32_t i = 0; i < range->count; i++) {
+        struct vrange_slot *slot = &range->free[i];
+
+        if (base < slot->base)
+            continue;
+
+        uint64_t skip = base - slot->base;
+
+        if (skip >= slot->size || slot->size - skip < size)
+            continue;
+
+        uint64_t leftover = slot->size - skip - size;
+
+        if (skip > 0 && leftover > 0 && range->count >= VRANGE_MAX_FREE)
+            return VRANGE_EFULL;
+
+        if (skip > 0) {
+            slot->size = skip;
+
+            if (leftover > 0) {
+                for (uint32_t j = range->count; j > i + 1; j--)
+                    range->free[j] = range->free[j - 1];
+
+                range->free[i + 1].base = base + size;
+                range->free[i + 1].size = leftover;
+                range->count++;
+            }
+        } else if (leftover > 0) {
+            slot->base = base + size;
+            slot->size = leftover;
+        } else {
+            for (uint32_t j = i; j + 1 < range->count; j++)
+                range->free[j] = range->free[j + 1];
+            range->count--;
+        }
+
+        range->alloc_calls++;
+        return VRANGE_OK;
+    }
+
+    return VRANGE_ENOMEM;
+}
+
+bool vrange_is_allocated(const struct vrange *range, uint64_t base,
+                         uint64_t size)
+{
+    if (range == NULL || size == 0 || !vrange_contains(range, base, size))
+        return false;
+
+    for (uint32_t i = 0; i < range->count; i++) {
+        uint64_t free_base = range->free[i].base;
+        uint64_t free_end = free_base + range->free[i].size;
+
+        if (base < free_end && free_base < base + size)
+            return false;
+    }
+
+    return true;
+}
+
 uint64_t vrange_free_bytes(const struct vrange *range)
 {
     uint64_t total = 0;

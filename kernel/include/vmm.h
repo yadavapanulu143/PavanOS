@@ -79,6 +79,7 @@ struct vmm_stats {
     uint64_t table_pages;
     uint64_t maps;
     uint64_t unmaps;
+    uint64_t protects;
     uint64_t refused;
     uint64_t faults_resolved;
     uint64_t lazy_pages;
@@ -114,6 +115,15 @@ int vmm_map_range(struct vmm_space *space, uint64_t virt, uint64_t phys,
 int vmm_unmap_range(struct vmm_space *space, uint64_t virt, uint64_t pages);
 int vmm_translate(struct vmm_space *space, uint64_t virt, uint64_t *phys);
 bool vmm_is_mapped(struct vmm_space *space, uint64_t virt);
+
+/* Change the leaf protection of an already mapped kernel-window range.
+ * User mappings use uspace_protect_pages() instead. */
+int vmm_protect_range(struct vmm_space *space, uint64_t virt, uint64_t pages,
+                      uint64_t flags);
+
+/* Find a free range in a named window without consuming it. */
+int vmm_find_free_region(const char *window, uint64_t size, uint64_t align,
+                         uint64_t *virt);
 
 /* Create the PML4 slot of every window so it exists before any process
  * copies the kernel half of the address space. */

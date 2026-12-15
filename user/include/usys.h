@@ -41,6 +41,13 @@ long sys_mq_recv(long fd, void *message, unsigned long capacity);
  * negative SYS_* code (the kernel picks the address). */
 long sys_heap_grow(unsigned long pages);
 
+/* Anonymous user mappings in the per-process mmap window.  A non-zero address
+ * is an exact fixed request; zero asks the kernel to choose. */
+long sys_mmap(void *addr, unsigned long length, long prot, long flags);
+long sys_munmap(void *addr, unsigned long length);
+long sys_mprotect(void *addr, unsigned long length, long prot);
+long sys_vm_info(struct user_vm_info *info);
+
 long sys_open(const char *path, long flags);
 long sys_close(long fd);
 long sys_fread(long fd, void *buffer, unsigned long length);

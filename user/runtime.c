@@ -137,6 +137,26 @@ long sys_heap_grow(unsigned long pages)
     return syscall3(SYS_HEAP_GROW, (long)pages, 0, 0);
 }
 
+long sys_mmap(void *addr, unsigned long length, long prot, long flags)
+{
+    return syscall4(SYS_MMAP, (long)addr, (long)length, prot, flags);
+}
+
+long sys_munmap(void *addr, unsigned long length)
+{
+    return syscall3(SYS_MUNMAP, (long)addr, (long)length, 0);
+}
+
+long sys_mprotect(void *addr, unsigned long length, long prot)
+{
+    return syscall3(SYS_MPROTECT, (long)addr, (long)length, prot);
+}
+
+long sys_vm_info(struct user_vm_info *info)
+{
+    return syscall3(SYS_VM_INFO, (long)info, 0, 0);
+}
+
 long sys_open(const char *path, long flags)
 {
     return syscall3(SYS_OPEN, (long)path, flags, 0);

@@ -16,7 +16,9 @@
 #include <console.h>
 #include <elf.h>
 #include <gdt.h>
+#include <io.h>
 #include <kstring.h>
+#include <pf.h>
 #include <syscall.h>
 #include <thread.h>
 #include <uspace.h>
@@ -437,6 +439,7 @@ int user_setup(struct process *process, const struct user_image *image,
     process->user_stack_top = USPACE_STACK_TOP;
     process->user_pages = space->user_pages;
     process->heap_pages = 0;
+    process->vm_pages = 0;
     process->parent_pid = thread_current() != NULL ? thread_current()->pid
                                                    : PROC_PID_KERNEL;
 
@@ -512,6 +515,7 @@ int user_setup_elf(struct process *process, const void *image, uint64_t size,
     process->user_stack_top = USPACE_STACK_TOP;
     process->user_pages = space->user_pages;
     process->heap_pages = 0;
+    process->vm_pages = 0;
     process->parent_pid = thread_current() != NULL ? thread_current()->pid
                                                    : PROC_PID_KERNEL;
     process->rsp = build_frame(process, plan.entry, entry_rsp);
@@ -528,6 +532,7 @@ void user_release(struct process *process)
     process->pml4_phys = 0;
     process->user_pages = 0;
     process->heap_pages = 0;
+    process->vm_pages = 0;
 }
 
 bool user_store_u32(const struct process *process, uint64_t uptr, uint32_t value)
@@ -561,6 +566,28 @@ void user_switch_to(struct process *process)
 
 /* -------------------------------------------------------------- faults ---- */
 
+static bool fault_reporting;
+
+static void report_address_class(uint64_t address)
+{
+    if (address >= USPACE_STACK_GUARD &&
+        address < USPACE_STACK_BASE) {
+        kprintf("[%u] address class: stack guard page (stack overflow)\n",
+                (unsigned)thread_current()->pid);
+    } else if (address >= USPACE_HEAP_BASE &&
+               address < USPACE_HEAP_BASE + USER_HEAP_MAX_SIZE) {
+        kprintf("[%u] address class: user heap\n",
+                (unsigned)thread_current()->pid);
+    } else if (address >= USPACE_MMAP_BASE &&
+               address < USPACE_MMAP_BASE + USPACE_MMAP_SIZE) {
+        kprintf("[%u] address class: anonymous mmap window\n",
+                (unsigned)thread_current()->pid);
+    } else if (address < USPACE_BASE) {
+        kprintf("[%u] address class: kernel/supervisor memory\n",
+                (unsigned)thread_current()->pid);
+    }
+}
+
 uint64_t user_fault(struct interrupt_frame *frame, uint64_t vector)
 {
     struct process *process = thread_current();
@@ -568,17 +595,48 @@ uint64_t user_fault(struct interrupt_frame *frame, uint64_t vector)
     if (!user_is_process(process))
         return 0;
 
+    /* A fault while printing the previous one would recurse forever.  Halting
+     * is safer than corrupting the kernel's own stack. */
+    if (fault_reporting)
+        cpu_halt_forever();
+
+    fault_reporting = true;
+
     kprintf("\n[%u] USER FAULT: vector %u (%s), RIP=%p, error=0x%x\n",
             (unsigned)process->pid, (unsigned)vector,
             vector == 14 ? "page fault" : "protection/other",
             (void *)(uintptr_t)frame->rip, (unsigned)frame->error_code);
 
-    if (vector == 14)
+    if (vector == 14) {
+        struct pf_info info = pf_decode(frame->error_code);
+        uint64_t address = read_cr2();
+
         kprintf("[%u] faulting address %p\n", (unsigned)process->pid,
-                (void *)(uintptr_t)read_cr2());
+                (void *)(uintptr_t)address);
+        kprintf("[%u] page fault: %s, %s, %s\n", (unsigned)process->pid,
+                pf_kind_string(&info), pf_access_string(&info),
+                info.user ? "user access" : "supervisor access");
+
+        if (info.reserved)
+            kprintf("[%u] page fault: reserved bit set\n",
+                    (unsigned)process->pid);
+        if (info.protection_key)
+            kprintf("[%u] page fault: protection key violation\n",
+                    (unsigned)process->pid);
+        if (info.shadow_stack)
+            kprintf("[%u] page fault: shadow stack violation\n",
+                    (unsigned)process->pid);
+        if (info.unknown != 0)
+            kprintf("[%u] page fault: unknown error bits 0x%x\n",
+                    (unsigned)process->pid, (unsigned)info.unknown);
+
+        report_address_class(address);
+    }
 
     kprintf("[%u] %s terminated (exit code %d), kernel continues\n",
             (unsigned)process->pid, process->name, -(int)vector);
+
+    fault_reporting = false;
 
     /* Reuse the yield path: the process is queued as a zombie, the scheduler
      * picks the next task, and the reaper frees the address space. */
