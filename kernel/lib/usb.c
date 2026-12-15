@@ -134,6 +134,25 @@ bool usb_find_bulk_pair(const struct usb_interface_info *interface,
     return true;
 }
 
+bool usb_find_interrupt_in(const struct usb_interface_info *interface,
+                           struct usb_endpoint_info *in)
+{
+    if (interface == NULL || in == NULL)
+        return false;
+
+    for (uint32_t i = 0; i < interface->endpoint_count; i++) {
+        const struct usb_endpoint_info *endpoint = &interface->endpoints[i];
+
+        if ((endpoint->attributes & 0x3u) == USB_EP_TYPE_INTERRUPT &&
+            (endpoint->address & USB_EP_DIR_IN) != 0) {
+            *in = *endpoint;
+            return true;
+        }
+    }
+
+    return false;
+}
+
 const char *usb_class_name(uint8_t class_code)
 {
     switch (class_code) {

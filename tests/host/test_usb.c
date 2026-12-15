@@ -109,6 +109,14 @@ static void test_config_parsing(void)
           USB_OK);
     CHECK(!usb_find_bulk_pair(&plain.interfaces[0], &in, &out));
 
+    struct usb_endpoint_info interrupt;
+    CHECK(usb_find_interrupt_in(&plain.interfaces[0], &interrupt));
+    CHECK(interrupt.address == 0x81);
+    CHECK(interrupt.max_packet == 8);
+    CHECK(interrupt.interval == 10);
+    CHECK(!usb_find_interrupt_in(NULL, &interrupt));
+    CHECK(!usb_find_interrupt_in(&plain.interfaces[0], NULL));
+
     /* Only an IN bulk endpoint: asking for a pair must fail. */
     struct usb_interface_info single = plain.interfaces[0];
     single.endpoint_count = 1;
@@ -116,6 +124,7 @@ static void test_config_parsing(void)
     single.endpoints[0].attributes = USB_EP_TYPE_BULK;
     CHECK(!usb_find_bulk_pair(&single, &in, &out));
     CHECK(usb_find_bulk_pair(&single, &in, NULL));
+    CHECK(!usb_find_interrupt_in(&single, &interrupt));
 }
 
 static void test_names(void)

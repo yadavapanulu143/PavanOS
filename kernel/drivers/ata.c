@@ -31,13 +31,17 @@
 #define ATA_MAX_LBA28   0x0FFFFFFFu
 #define ATA_MAX_SECTORS 256u
 #define ATA_TIMEOUT     2000000u
-#define ATA_MODEL_LEN   41
 
-static struct block_device ata_block;
-static bool present;
-static uint32_t total_sectors;
-static char model[ATA_MODEL_LEN];
-static int block_index = -1;
+struct ata_drive {
+    struct block_device block;
+    struct ata_info info;
+};
+
+static struct ata_drive drives[ATA_MAX_DRIVES];
+static int drive_count;
+static int first_block_index = -1;
+static uint8_t current_status;
+static uint8_t current_error;
 
 static void delay_400ns(void)
 {
@@ -50,18 +54,27 @@ static uint8_t status(void)
     return inb(ATA_IO_BASE + ATA_REG_STATUS);
 }
 
+static uint8_t error_register(void)
+{
+    return inb(ATA_IO_BASE + ATA_REG_ERROR);
+}
+
 /* Wait until the device is idle; with want_drq, also wait for data. */
 static int poll_ready(bool want_drq)
 {
     for (uint32_t i = 0; i < ATA_TIMEOUT; i++) {
         uint8_t st = status();
 
+        current_status = st;
+
         if (st == 0xFF)
             return BLOCK_ENODEV;        /* floating bus: nothing there */
         if (st & ATA_STATUS_BSY)
             continue;
-        if (st & (ATA_STATUS_ERR | ATA_STATUS_DF))
+        if (st & (ATA_STATUS_ERR | ATA_STATUS_DF)) {
+            current_error = error_register();
             return BLOCK_EIO;
+        }
         if (!want_drq || (st & ATA_STATUS_DRQ))
             return BLOCK_OK;
     }
@@ -69,10 +82,16 @@ static int poll_ready(bool want_drq)
     return BLOCK_ETIMEOUT;
 }
 
-static int identify(uint16_t *words)
+static void select_drive(uint8_t drive)
 {
-    outb(ATA_IO_BASE + ATA_REG_DRIVE, 0xA0);      /* master */
+    outb(ATA_IO_BASE + ATA_REG_DRIVE,
+         (uint8_t)((drive == 0 ? 0xA0 : 0xB0)));
     delay_400ns();
+}
+
+static int identify(uint8_t drive, uint16_t *words)
+{
+    select_drive(drive);
 
     outb(ATA_IO_BASE + ATA_REG_SECCOUNT, 0);
     outb(ATA_IO_BASE + ATA_REG_LBA0, 0);
@@ -89,7 +108,8 @@ static int identify(uint16_t *words)
         return rc;
 
     /* ATAPI and SATA bridges report a signature here; not handled yet. */
-    if (inb(ATA_IO_BASE + ATA_REG_LBA1) != 0 || inb(ATA_IO_BASE + ATA_REG_LBA2) != 0)
+    if (inb(ATA_IO_BASE + ATA_REG_LBA1) != 0 ||
+        inb(ATA_IO_BASE + ATA_REG_LBA2) != 0)
         return BLOCK_ENOSYS;
 
     rc = poll_ready(true);
@@ -100,12 +120,17 @@ static int identify(uint16_t *words)
     return BLOCK_OK;
 }
 
-static int issue(uint32_t lba, uint32_t count, uint8_t command)
+static int issue(struct ata_drive *state, uint32_t lba, uint32_t count,
+                 uint8_t command)
 {
-    if (count == 0 || count > ATA_MAX_SECTORS || lba > ATA_MAX_LBA28)
+    if (state == NULL || count == 0 || count > ATA_MAX_SECTORS ||
+        lba > ATA_MAX_LBA28)
         return BLOCK_EINVAL;
 
-    if (lba >= total_sectors || count > total_sectors - lba)
+    uint8_t drive = state->info.drive;
+    uint32_t total = state->info.sector_count;
+
+    if (lba >= total || count > total - lba)
         return BLOCK_ERANGE;
 
     outb(ATA_CTRL_BASE, 0x02);              /* nIEN: polled, no IRQ */
@@ -114,7 +139,8 @@ static int issue(uint32_t lba, uint32_t count, uint8_t command)
     if (rc != BLOCK_OK)
         return rc;
 
-    outb(ATA_IO_BASE + ATA_REG_DRIVE, (uint8_t)(0xE0 | ((lba >> 24) & 0x0F)));
+    outb(ATA_IO_BASE + ATA_REG_DRIVE,
+         (uint8_t)((drive == 0 ? 0xE0 : 0xF0) | ((lba >> 24) & 0x0F)));
     delay_400ns();
     outb(ATA_IO_BASE + ATA_REG_FEATURES, 0);
     outb(ATA_IO_BASE + ATA_REG_SECCOUNT, (uint8_t)(count & 0xFF));
@@ -126,20 +152,50 @@ static int issue(uint32_t lba, uint32_t count, uint8_t command)
     return BLOCK_OK;
 }
 
+static struct ata_drive *drive_for(struct block_device *dev)
+{
+    struct ata_drive *state = dev->private_data;
+
+    if (state == NULL || state < &drives[0] || state >= &drives[ATA_MAX_DRIVES])
+        return NULL;
+
+    return state;
+}
+
+static void record_error(struct ata_drive *state, int rc)
+{
+    if (state == NULL)
+        return;
+
+    state->info.last_status = current_status;
+    state->info.last_error = current_error;
+
+    if (rc == BLOCK_ETIMEOUT)
+        state->info.last_status |= 0x80u;
+}
+
 static int ata_read(struct block_device *dev, uint32_t lba, void *buffer,
                     uint32_t count)
 {
-    (void)dev;
-    uint16_t *words = (uint16_t *)buffer;
+    struct ata_drive *state = drive_for(dev);
 
-    int rc = issue(lba, count, ATA_CMD_READ_PIO);
-    if (rc != BLOCK_OK)
+    if (state == NULL)
+        return BLOCK_EINVAL;
+
+    uint16_t *words = (uint16_t *)buffer;
+    int rc = issue(state, lba, count, ATA_CMD_READ_PIO);
+
+    if (rc != BLOCK_OK) {
+        record_error(state, rc);
         return rc;
+    }
 
     for (uint32_t sector = 0; sector < count; sector++) {
         rc = poll_ready(true);
-        if (rc != BLOCK_OK)
+        if (rc != BLOCK_OK) {
+            record_error(state, rc);
             return rc;
+        }
 
         insw(ATA_IO_BASE + ATA_REG_DATA, words, 256);
         words += 256;
@@ -151,32 +207,51 @@ static int ata_read(struct block_device *dev, uint32_t lba, void *buffer,
 
 static int ata_flush(struct block_device *dev)
 {
-    (void)dev;
+    struct ata_drive *state = drive_for(dev);
+
+    if (state == NULL)
+        return BLOCK_EINVAL;
+
+    select_drive(state->info.drive);
 
     int rc = poll_ready(false);
-    if (rc != BLOCK_OK)
+    if (rc != BLOCK_OK) {
+        record_error(state, rc);
         return rc;
+    }
 
     outb(ATA_IO_BASE + ATA_REG_COMMAND, ATA_CMD_CACHE_FLUSH);
     delay_400ns();
 
-    return poll_ready(false);
+    rc = poll_ready(false);
+    if (rc != BLOCK_OK)
+        record_error(state, rc);
+
+    return rc;
 }
 
 static int ata_write(struct block_device *dev, uint32_t lba, const void *buffer,
                      uint32_t count)
 {
-    (void)dev;
-    const uint16_t *words = (const uint16_t *)buffer;
+    struct ata_drive *state = drive_for(dev);
 
-    int rc = issue(lba, count, ATA_CMD_WRITE_PIO);
-    if (rc != BLOCK_OK)
+    if (state == NULL)
+        return BLOCK_EINVAL;
+
+    const uint16_t *words = (const uint16_t *)buffer;
+    int rc = issue(state, lba, count, ATA_CMD_WRITE_PIO);
+
+    if (rc != BLOCK_OK) {
+        record_error(state, rc);
         return rc;
+    }
 
     for (uint32_t sector = 0; sector < count; sector++) {
         rc = poll_ready(true);
-        if (rc != BLOCK_OK)
+        if (rc != BLOCK_OK) {
+            record_error(state, rc);
             return rc;
+        }
 
         outsw(ATA_IO_BASE + ATA_REG_DATA, words, 256);
         words += 256;
@@ -186,78 +261,130 @@ static int ata_write(struct block_device *dev, uint32_t lba, const void *buffer,
     return ata_flush(dev);
 }
 
-static void copy_model(const uint16_t *words)
+static void copy_identify_string(char *target, size_t size, const uint16_t *words,
+                                 uint32_t first, uint32_t count)
 {
-    /* IDENTIFY words 27..46 hold the model, byte swapped, space padded. */
-    for (int i = 0; i < 20; i++) {
-        uint16_t w = words[27 + i];
-        model[i * 2] = (char)(w >> 8);
-        model[i * 2 + 1] = (char)(w & 0xFF);
-    }
-    model[40] = '\0';
+    size_t used = 0;
 
-    for (int i = 39; i >= 0 && model[i] == ' '; i--)
-        model[i] = '\0';
+    for (uint32_t i = 0; i < count && used + 2 < size; i++) {
+        uint16_t word = words[first + i];
+
+        target[used++] = (char)(word >> 8);
+        target[used++] = (char)(word & 0xFF);
+    }
+
+    target[used] = '\0';
+
+    while (used > 0 && target[used - 1] == ' ')
+        target[--used] = '\0';
+}
+
+static int add_drive(uint8_t drive, const uint16_t *words)
+{
+    struct ata_drive *state = &drives[drive_count];
+
+    state->info.present = true;
+    state->info.drive = drive;
+    state->info.lba = (words[49] & 0x0200) != 0;
+    state->info.lba48 = (words[83] & 0x0400) != 0;
+    state->info.dma = (words[49] & 0x0100) != 0;
+    state->info.sector_count =
+        (uint32_t)words[60] | ((uint32_t)words[61] << 16);
+    state->info.last_status = 0;
+    state->info.last_error = 0;
+
+    copy_identify_string(state->info.serial, sizeof(state->info.serial), words,
+                         10, 10);
+    copy_identify_string(state->info.firmware, sizeof(state->info.firmware),
+                         words, 23, 4);
+    copy_identify_string(state->info.model, sizeof(state->info.model), words,
+                         27, 20);
+
+    if (state->info.sector_count == 0)
+        return BLOCK_EINVAL;
+
+    state->block.name = drive == 0 ? "ata0" : "ata1";
+    state->block.sector_size = BLOCK_SECTOR_SIZE;
+    state->block.sector_count = state->info.sector_count;
+    state->block.read = ata_read;
+    state->block.write = ata_write;
+    state->block.flush = ata_flush;
+    state->block.private_data = state;
+    state->block.bus = BLOCK_BUS_ATA;
+    state->block.read_only = false;
+
+    int index = block_register(&state->block);
+
+    if (index < 0)
+        return index;
+
+    state->info.block_index = index;
+    drive_count++;
+
+    if (first_block_index < 0)
+        first_block_index = index;
+
+    return BLOCK_OK;
 }
 
 int ata_init(void)
 {
     uint16_t words[256];
 
-    present = false;
-    block_index = -1;
-    total_sectors = 0;
-    model[0] = '\0';
+    drive_count = 0;
+    first_block_index = -1;
+    current_status = 0;
+    current_error = 0;
 
-    int rc = identify(words);
-    if (rc != BLOCK_OK)
-        return rc;
+    int first_error = BLOCK_ENODEV;
 
-    if ((words[49] & 0x0200) == 0)
-        return BLOCK_ENOSYS;                /* no LBA support */
+    for (uint8_t drive = 0; drive < ATA_MAX_DRIVES; drive++) {
+        int rc = identify(drive, words);
 
-    uint32_t sectors = (uint32_t)words[60] | ((uint32_t)words[61] << 16);
-    if (sectors == 0)
-        return BLOCK_EINVAL;
+        if (rc != BLOCK_OK) {
+            if (drive == 0 && rc != BLOCK_ENODEV)
+                first_error = rc;
+            continue;
+        }
 
-    copy_model(words);
+        rc = add_drive(drive, words);
 
-    ata_block.name = "ata0";
-    ata_block.sector_size = BLOCK_SECTOR_SIZE;
-    ata_block.sector_count = sectors;
-    ata_block.read = ata_read;
-    ata_block.write = ata_write;
-    ata_block.flush = ata_flush;
-    ata_block.private_data = 0;
-    ata_block.bus = BLOCK_BUS_ATA;
-    ata_block.read_only = false;
+        if (rc != BLOCK_OK && first_error == BLOCK_ENODEV)
+            first_error = rc;
+    }
 
-    block_index = block_register(&ata_block);
-    if (block_index < 0)
-        return block_index;
-
-    total_sectors = sectors;
-    present = true;
-
-    return block_index;
+    return drive_count > 0 ? first_block_index : first_error;
 }
 
 bool ata_present(void)
 {
-    return present;
+    return drive_count > 0;
+}
+
+int ata_count(void)
+{
+    return drive_count;
+}
+
+const struct ata_info *ata_info_at(int index)
+{
+    if (index < 0 || index >= drive_count)
+        return NULL;
+
+    return &drives[index].info;
 }
 
 int ata_block_index(void)
 {
-    return block_index;
+    return first_block_index;
 }
 
 uint32_t ata_sector_count(void)
 {
-    return total_sectors;
+    return drive_count > 0 ? drives[0].info.sector_count : 0;
 }
 
 const char *ata_model(void)
 {
-    return model;
+    return drive_count > 0 ? drives[0].info.model : "";
 }

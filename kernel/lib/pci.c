@@ -310,6 +310,31 @@ bool pci_is_usb_controller(const struct pci_device *device)
            device->subclass == PCI_SUBCLASS_USB;
 }
 
+bool pci_is_ahci_controller(const struct pci_device *device)
+{
+    return device != NULL && device->class_code == PCI_CLASS_STORAGE &&
+           device->subclass == PCI_SUBCLASS_SATA &&
+           device->prog_if == PCI_SATA_PROG_IF_AHCI;
+}
+
+const struct pci_device *pci_find_class_prog_if(const struct pci_table *table,
+                                                uint8_t class_code,
+                                                uint8_t subclass,
+                                                uint8_t prog_if)
+{
+    if (table == NULL)
+        return NULL;
+
+    for (uint32_t i = 0; i < table->count; i++) {
+        if (table->devices[i].class_code == class_code &&
+            table->devices[i].subclass == subclass &&
+            table->devices[i].prog_if == prog_if)
+            return &table->devices[i];
+    }
+
+    return NULL;
+}
+
 const char *pci_class_name(uint8_t class_code, uint8_t subclass)
 {
     switch (class_code) {

@@ -19,7 +19,7 @@ static int failures;
 
 /* --- fake configuration space ------------------------------------------ */
 
-#define FAKE_DEVICES 5
+#define FAKE_DEVICES 9
 #define FAKE_FUNCTIONS 8
 #define FAKE_REGS 64
 
@@ -310,6 +310,13 @@ static void test_enumerate(void)
     CHECK(pci_find_device(&table, 0xDEAD, 0xBEEF) == NULL);
     CHECK(!pci_is_usb_controller(vga));
     CHECK(!pci_is_usb_controller(NULL));
+    CHECK(!pci_is_ahci_controller(xhci));
+    CHECK(pci_find_class_prog_if(&table, PCI_CLASS_SERIAL_BUS,
+                                 PCI_SUBCLASS_USB,
+                                 PCI_USB_PROG_IF_XHCI) == xhci);
+    CHECK(pci_find_class_prog_if(&table, PCI_CLASS_STORAGE,
+                                 PCI_SUBCLASS_SATA,
+                                 PCI_SATA_PROG_IF_AHCI) == NULL);
 
     char text[16];
 
@@ -371,6 +378,12 @@ static void test_enable(void)
 static void test_names(void)
 {
     CHECK(strcmp(pci_class_name(0x01, 0x06), "Storage (SATA)") == 0);
+    CHECK(pci_is_ahci_controller(&(struct pci_device){
+        .class_code = PCI_CLASS_STORAGE, .subclass = PCI_SUBCLASS_SATA,
+        .prog_if = PCI_SATA_PROG_IF_AHCI }));
+    CHECK(!pci_is_ahci_controller(&(struct pci_device){
+        .class_code = PCI_CLASS_STORAGE, .subclass = PCI_SUBCLASS_SATA,
+        .prog_if = 0x00 }));
     CHECK(strcmp(pci_class_name(0x01, 0x08), "Storage (NVMe)") == 0);
     CHECK(strcmp(pci_class_name(0x01, 0x42), "Storage") == 0);
     CHECK(strcmp(pci_class_name(0x02, 0x00), "Network") == 0);

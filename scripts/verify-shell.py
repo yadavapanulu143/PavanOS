@@ -25,6 +25,8 @@ from qemu_harness import (BUILD, VERSION, QemuSession, apply_backspaces,
 PROMPT_ROOT = "C:\\>"
 
 HELP_SUMMARIES = [
+    ("ACPI", "Shows read-only ACPI table discovery."),
+    ("ATA", "Shows the ATA PIO drives and identify data."),
     ("BOOTINFO", "Shows how PavanOS was booted and what the screen is."),
     ("CD", "Displays the name of or changes the current directory."),
     ("CHKDSK", "Checks the PavanFS volume for consistency problems."),
@@ -32,13 +34,16 @@ HELP_SUMMARIES = [
     ("COPY", "Copies one file to another location."),
     ("DEL", "Deletes one file."),
     ("DIR", "Displays a list of files and subdirectories."),
+    ("DEVICES", "Lists PCI, ATA, block and USB hardware devices."),
     ("DISKS", "Lists block devices, their bus and read-only state."),
+    ("DRIVERS", "Lists registered drivers and their bound devices."),
     ("ECHO", "Displays messages or writes them to a file."),
     ("EXEC", "Loads a PEXE or ELF64 executable from a file."),
     ("EXIT", "Quits the command interpreter."),
     ("FIND", "Prints lines from a pipeline containing text."),
     ("FORMAT", "Formats drive C: and destroys all data on it."),
     ("HELP", "Provides help information for PavanOS commands."),
+    ("HWINFO", "Shows a compact hardware summary."),
     ("IPC", "Displays pipe and message queue statistics."),
     ("KILL", "Terminates a task by process id."),
     ("MD", "Creates a directory."),
@@ -117,7 +122,7 @@ def main() -> int:
         chunk = send_command(session, "help", "Provides help information")
         lines = output_lines(chunk)
         missing = [line for line in HELP_LINES if line not in lines]
-        check("HELP lists all thirty-four commands", not missing,
+        check("HELP lists all thirty-nine commands", not missing,
               "; ".join(missing) if missing else
               " ".join(name for name, _ in HELP_SUMMARIES))
 

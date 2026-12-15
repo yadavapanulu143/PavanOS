@@ -4,7 +4,7 @@ An independent x86-64 operating system with its own kernel, its own persistent
 file system and a Windows CMD-style command shell. No GUI: the system is
 text-only, using VGA text mode and a serial console for output.
 
-**Current milestone (16): inter-process communication.**
+**Current milestone (18): hardware compatibility and device drivers.**
 GRUB loads the kernel through Multiboot 1 on BIOS and Multiboot 2
 on UEFI, the boot stub switches to 64-bit long mode with a 4 GiB identity map
 and a direct map, the kernel installs its own IDT, remaps the PIC, services the
@@ -58,9 +58,21 @@ normal exit, fault, KILL and reaper paths. The shell parses `|` and runs
 two-command pipelines, including `DIR | FIND text`. `make verify-ipc` checks
 pipes, queues, all four pipeline shapes, blocking, KILL cleanup and repeated
 launches.
-The ATA disk and PavanFS from milestone 4, the xHCI driver and USB mass storage
-from milestone 7, the hybrid USB image from milestone 8 and the shell still run
-on top of it.
+Milestone 17 adds anonymous mappings, mapping-level protection and explicit
+guard-page diagnostics: `SYS_MMAP`, `SYS_MUNMAP`, `SYS_MPROTECT` and
+`SYS_VM_INFO` work inside a fixed 64 MiB per-process window, with page-table
+pruning and fault reports for guard, protection and NX violations.
+Milestone 18 makes the hardware layer explicit and testable: a small static
+driver registry matches PCI devices by vendor/device/class/subclass/programming
+interface, ACPI discovery validates the RSDP, RSDT/XSDT and MADT without writing
+firmware memory, the ATA driver probes both drives on the primary channel and
+reports identify data, AHCI/SATA controllers are detected but deliberately not
+claimed as supported, and a USB HID boot keyboard is driven through a polled
+interrupt IN endpoint. `DEVICES`, `DRIVERS`, `HWINFO`, `ACPI` and `ATA` expose
+the result, and `make verify-hw` covers the PC, Q35/AHCI, USB HID and USB
+storage paths. The ATA disk and PavanFS from milestone 4, the xHCI driver and
+USB mass storage from milestone 7, the hybrid USB image from milestone 8 and
+the shell still run on top of it.
 
 ```
 PAVANOS
@@ -647,7 +659,7 @@ kernel.
 | `USB [rescan]` | Lists the xHCI controller, the attached devices and the volumes |
 | `USBINFO <n>` | Shows one device: descriptors, endpoints, storage statistics, controller registers |
 | `MOUNT [n]` | Lists the volumes, or mounts volume `n` as drive `C:` |
-| `VER` | Prints `PavanOS [Version 0.17.0]` |
+| `VER` | Prints `PavanOS [Version 0.18.0]` |
 | `EXIT` | Leaves the interpreter and idles the kernel |
 | `IPC` | Shows active pipes/queues and cumulative IPC counters |
 | `FIND "text"` | Prints the lines of a pipeline that contain `text` |
@@ -679,6 +691,7 @@ make verify-blocking  # blocking SYS_READ, wait queues, timeouts, Ctrl+C, orphan
 make verify-ipc       # pipes, message queues, descriptor inheritance, pipelines
 make verify-vm        # user mmap, mprotect, guard pages, NX and page reclaim
 make verify-usb       # xHCI + USB stick: enumeration, FORMAT, files, reboot, MOUNT
+make verify-hw        # PCI/ACPI/driver registry, ATA, AHCI detection, USB HID
 make verify-faults    # fault-injection builds must report and halt, not reboot
 make usb-image        # build/pavanos-usb.img: hybrid MBR, GRUB BIOS + UEFI, FAT32
 make verify-usb-image # boots that image on BIOS and on UEFI (OVMF)
@@ -688,7 +701,7 @@ Writing the image to a stick and booting it: see **Live USB boot** below.
 
 | Target | Coverage |
 |---|---|
-| `test-host` | 23170 checks: keyboard translation, ring buffer, tokenizer (including `>`, `>>` and `|`), path resolution, memfs, block layer bounds/errors/partition slices/read-only devices, volume discovery and the Live USB read-only policy (ATA vs USB by bus provenance, MOUNT/FORMAT/direct-write refusal, byte-identical internal disk), PavanFS format/mount/file/dir/rename/move/disk-full/inode-exhaustion/corruption/persistence, memory map parsing (unsorted, padded, truncated, corrupt, >4 GiB, fallback), bitmap allocation (first fit, alignment, exhaustion, double free, largest run), virtual range allocation (coalescing, 2000-step randomised alloc/free), the heap (coalescing, growth, exhaustion, alignment, corruption detection, 4000-step randomised alloc/free), the process table (pid allocation and wraparound, every legal and illegal state transition, slot reuse, name rules, table exhaustion), the scheduler (FIFO queue, three-thread round robin with the fairness bound, slice accounting, sleepers waking on the right tick, blocking, wait-queue wake one/all, timeout versus event wake, killing queued and running tasks, zombie dedup, preemption lock), the intrusive wait queue (FIFO order, single membership, middle removal, destroy, stale entries), the PIT divisor arithmetic, PCI configuration addressing/BAR decoding, and USB descriptor parsing plus the mass storage CBW/CSW/SCSI command set, the user-space string/memory/formatter/conversion library (NULL handling, bounds, overlap, width/precision, truncation, tokenizer reentrancy), the user heap allocator (splitting, coalescing, alignment, growth failure, invalid and double free, overflow, fragmentation), the user VM request policy (page rounding, protection legality, overflow, range fit), page-fault error decoding, and the IPC core (pipe ring wrap, reference counts, wake flags, queue bounds and stats) |
+| `test-host` | 23311 checks: keyboard translation, ring buffer, tokenizer (including `>`, `>>` and `|`), path resolution, memfs, block layer bounds/errors/partition slices/read-only devices, volume discovery and the Live USB read-only policy (ATA vs USB by bus provenance, MOUNT/FORMAT/direct-write refusal, byte-identical internal disk), PavanFS format/mount/file/dir/rename/move/disk-full/inode-exhaustion/corruption/persistence, memory map parsing (unsorted, padded, truncated, corrupt, >4 GiB, fallback), bitmap allocation (first fit, alignment, exhaustion, double free, largest run), virtual range allocation (coalescing, 2000-step randomised alloc/free), the heap (coalescing, growth, exhaustion, alignment, corruption detection, 4000-step randomised alloc/free), the process table (pid allocation and wraparound, every legal and illegal state transition, slot reuse, name rules, table exhaustion), the scheduler (FIFO queue, three-thread round robin with the fairness bound, slice accounting, sleepers waking on the right tick, blocking, wait-queue wake one/all, timeout versus event wake, killing queued and running tasks, zombie dedup, preemption lock), the intrusive wait queue (FIFO order, single membership, middle removal, destroy, stale entries), the PIT divisor arithmetic, PCI configuration addressing/BAR decoding, and USB descriptor parsing plus the mass storage CBW/CSW/SCSI command set, the user-space string/memory/formatter/conversion library (NULL handling, bounds, overlap, width/precision, truncation, tokenizer reentrancy), the user heap allocator (splitting, coalescing, alignment, growth failure, invalid and double free, overflow, fragmentation), the user VM request policy (page rounding, protection legality, overflow, range fit), page-fault error decoding, and the IPC core (pipe ring wrap, reference counts, wake flags, queue bounds and stats) |
 | `verify` | Serial banner, VGA text buffer via `pmemsave`, screen dump, PS/2 controller |
 | `verify-keyboard` | QEMU `sendkey` scancodes replayed from the COM1 echo |
 | `verify-shell` | 31 checks against the in-memory backend: prompt, help, all commands, quoting, errors, `CLS` verified in the VGA buffer, `EXIT` |
@@ -704,6 +717,7 @@ Writing the image to a stick and booting it: see **Live USB boot** below.
 | `verify-ipc` | 22 checks: M16 version, `RUN` listing, `PIPEDEMO`, `IPCDEMO`, `MQDEMO`, `PIPESTRESS`, `PIPEBLOCK`, `IPCFAIL`, all four `|` pipeline shapes (`help | pipecat` included), `PIPEIDLE` blocked in a read then `KILL`, active IPC objects back to zero, no user process left, flat page counts after repeated runs, and the existing PEXE/ELF64 images |
 | `verify-vm` | 26 checks: M17 version, boot counts, `RUN` listing, `VMTEST`, `MAPTEST`, `UNMAPTEST`, `VMSTRESS` (800 mappings), `MEMISOLATION` with a child, `KILL` of the `VMCHURN` mmap loop, read-only write fault, NX instruction-fetch fault, stack-guard fault, shell survival, repeated runs with a flat free page count, and existing PEXE/ELF64 images |
 | `verify-userfs` | 27 checks over two boots of one PavanFS image: `FORMAT`, `FCREATE`, `FREAD`, `FAPPEND`, `FDIR`, `FSTAT`, `FREMOVE`, `FERRORS`, two concurrent `FMULTI` processes, `FHOLD` exiting with an open descriptor, `DEL` invalidating another process's handle, repeated runs leaving pages and blocks unchanged, `CHKDSK`, and reboot persistence |
+| `verify-hw` | 25 checks: PCI and ACPI discovery on PC, `ACPI`/`PCI`/`DRIVERS`/`HWINFO` output, ATA failure reporting, Q35 AHCI detection without claiming a driver, `PCI` detail, USB HID enumeration and typed input, HID report counters, and USB mass-storage driver binding |
 | `verify-usb` | 38 checks over four boots: xHCI detection, device enumeration, `USB`/`USBINFO` output, `FORMAT` on a stick, `PAVANFS1` superblock on the image, file create/read/copy, `CHKDSK`, reboot persistence, read-only session leaves the image byte-identical, `MOUNT` switching between the ATA disk and the stick, a controller with no device attached, and live mode keeping the internal ATA disk read-only while the stick owns `C:` |
 | `verify-faults` | `#BP` and `#PF` dumps with `CR2`, halting instead of rebooting |
 | `verify-usb-image` | one image, two boots: BIOS (GRUB 2 `boot.img`/`core.img` from the MBR) and UEFI (OVMF runs `BOOTX64.EFI`), then a third UEFI boot that counts lit pixels in the firmware framebuffer, because UEFI machines have no VGA text mode |
@@ -738,8 +752,9 @@ kernel/
                 syscall.c (int 0x80 dispatch), user.c (ring 3 setup,
                 iretq frame, fault containment)
   drivers/      vga.c, serial.c, keyboard.c, kb_translate.c, ata.c, pit.c,
-                xhci.c (host controller), usb_core.c (enumeration),
-                usb_storage.c (Bulk-Only Transport + SCSI)
+                acpi.c (RSDP/RSDT/XSDT discovery), xhci.c (host controller),
+                usb_core.c (enumeration), usb_storage.c (Bulk-Only Transport +
+                SCSI), usb_hid.c (boot keyboard)
   fs/           block.c (registry), vfs.c (dispatch + paths), pfs.c, memfs.c,
                 user_fs.c (ring 3 descriptors), user_exec.c (SPAWN/EXEC)
   mm/           pmm.c (physical policy), vmm.c (paging windows), kheap.c
@@ -753,8 +768,9 @@ kernel/
   lib/          console.c, kstring.c, ascii.c, path.c, shell_parse.c,
                 char_queue.c, memmap.c, physmap.c, vrange.c, heap.c, proc.c
                 (process table), sched.c (round-robin policy), wait_queue.c
-                (intrusive FIFO), pci.c (pure config-space logic), usb.c
-                (descriptors), usb_msc.c (BOT/SCSI
+                (intrusive FIFO), pci.c (pure config-space logic), acpi.c
+                (table validation and MADT parsing), driver.c (driver registry
+                and PCI matching), usb.c (descriptors), usb_msc.c (BOT/SCSI
                 encoding), uptr.c (user pointer arithmetic), user_image.c
                 (PEXE validation), elf.c (ELF64 validation and load plan)
 user/           user.ld, elf.ld, elf_start.S, runtime.h, runtime.c and the
@@ -774,9 +790,10 @@ user/           user.ld, elf.ld, elf_start.S, runtime.h, runtime.c and the
 tests/host/     test_kb_translate, test_char_queue, test_shell_parse,
                 test_path, test_memfs, test_block, test_pfs, test_memmap,
                 test_physmap, test_vrange, test_heap, test_proc, test_sched,
-                test_pit, test_pci, test_usb, test_uptr, test_user_image,
-                test_elf, test_ustring, test_umemory, test_uformat,
-                test_ustdlib, test_uheap, test_wait_queue
+                test_pit, test_pci, test_acpi, test_driver, test_usb,
+                test_usb_hid, test_uptr, test_user_image, test_elf,
+                test_ustring, test_umemory, test_uformat, test_ustdlib,
+                test_uheap, test_wait_queue
 tests/data/     sample.txt, the file the library demos read and copy
 scripts/        qemu_harness.py, mkuser.py (PEXE and ELF tables, malformed
                 fixtures), mkfs_pfs.py (formatted images with files),
@@ -784,7 +801,7 @@ scripts/        qemu_harness.py, mkuser.py (PEXE and ELF tables, malformed
                 verify-disk.py, verify-memory.py, verify-sched.py,
                 verify-usb.py, verify-user.py, verify-elf.py,
                 verify-process.py, verify-libc.py, verify-heap.py,
-                verify-blocking.py, verify-faults.py
+                verify-blocking.py, verify-hw.py, verify-faults.py
 ```
 
 ## Boot flow
@@ -1994,6 +2011,116 @@ writable USB volume); the QEMU audit repeats it against a real disk image.
 with SeaBIOS, and as a stick behind `qemu-xhci` with OVMF; a third UEFI boot
 counts lit pixels in the framebuffer to prove the console really drew there.
 
+## Hardware compatibility and device drivers
+
+Milestone 18 keeps the kernel's hardware assumptions explicit instead of
+letting every driver probe the bus on its own.  There is no dynamic loader and
+no firmware runtime: the registry, ACPI tables and device probes are static,
+bounded and read-only where possible.
+
+### Driver registry
+
+`kernel/include/driver.h` and `kernel/lib/driver.c` hold a fixed table of
+driver descriptors (`DRIVER_MAX` = 16).  A descriptor names the bus, an
+optional PCI match (vendor, device, class, subclass, programming interface,
+with a mask) and an optional probe callback.  `driver_probe_all()` walks the
+PCI table once, binds the first matching device and records one of
+`registered`, `matched` (a device matched but no probe exists), `active` or
+`failed`.  `DRIVERS` prints the table with the bound address and detail.
+`driver_bind()` records a result for platform, USB and ACPI drivers that
+initialise themselves.
+
+The registry owns no heap memory and never frees a descriptor.  A probe is
+run at most once per boot, so a failed probe cannot leave a dangling pointer
+or retry forever.
+
+### ACPI discovery
+
+`kernel/drivers/acpi.c` finds the RSDP from the Multiboot 2 ACPI tag when the
+loader supplies one, otherwise from the EBDA or the `0xE0000..0xFFFFF` BIOS
+window.  `kernel/lib/acpi.c` is pure and host-testable: it validates the RSDP
+v1/v2 checksums and length, the RSDT/XSDT header and every table checksum,
+then parses the MADT.  The MADT header is 44 bytes (the standard 36-byte table
+header plus the local-APIC address and flags), and entries are walked with
+their own length; a truncated entry or table is rejected.
+
+Only `FACP`, `APIC`, `HPET`, `WAET` and similar table headers are retained as
+references.  ACPI memory is never written, no AML is executed and no power
+management operation is performed.  `ACPI` shows the RSDP, root signature,
+table list, OEM ID and MADT CPU/I/O-APIC/override counts; `HWINFO` shows a
+compact summary.
+
+### ATA PIO
+
+The legacy primary channel now probes both master and slave.  Each usable
+drive is registered as its own `struct block_device` (`ata0`, `ata1`) with
+its own identify data: model, serial, firmware, sector count and LBA/LBA48/DMA
+capability.  Reads and writes remain LBA28 PIO, bounded to 256 sectors per
+request and to the drive's sector count; a floating bus or a drive that never
+releases `BSY` returns `BLOCK_ENODEV`/`BLOCK_ETIMEOUT` instead of hanging.
+`ATA` prints the identify data and the last error register.  The block layer,
+PavanFS and Live USB read-only policy are unchanged.
+
+AHCI/SATA is detected through PCI class `0x01`, subclass `0x06`, programming
+interface `0x01`.  The registry reports it as `matched, no probe`; no AHCI
+driver is claimed.  This is deliberate: a partial AHCI implementation would
+risk corrupting a disk that the PIO path cannot see.
+
+### USB HID keyboard
+
+`kernel/drivers/usb_hid.c` handles a boot-protocol keyboard.  Enumeration
+selects the HID interface, finds its interrupt IN endpoint and configures it
+with `xhci_ep_configure()`.  The xHCI driver keeps a separate interrupt ring,
+queues one normal TRB and polls its completion from a background `USBHID`
+task (the shell also polls on its wait path); a device that NAKs while idle
+simply leaves the transfer pending.  The first
+report is translated from the 8-byte boot layout into characters and injected
+through `keyboard_inject_char()`, so the shell line editor, `SYS_READ` waiters
+and the console-owner rules stay in one place.
+
+GET_REPORT on the control endpoint is not used: QEMU (and some real devices)
+NAK it while no key is pressed, which turns idle polling into a one-second
+timeout and leaves a stale transfer behind.  The HID path never calls into
+storage; `USBINFO` shows the HID state, report/key/error counters and the
+controller registers.
+
+### Shell diagnostics
+
+| Command | Output |
+|---|---|
+| `ACPI` | RSDP, OEM ID, RSDT/XSDT, table signatures, MADT counts |
+| `ATA` | Primary-channel drives, model, serial, firmware, LBA and last error |
+| `DEVICES` | PCI table, block devices, ATA, USB devices, HID count, AHCI count |
+| `DRIVERS` | Registered drivers, bus, state, bound PCI address and detail |
+| `HWINFO` | Firmware, PCI/ACPI, ATA, USB, storage, AHCI and keyboard summary |
+
+### Tests
+
+`tests/host/test_driver.c` covers PCI matching, registration limits and
+duplicate names; `test_acpi.c` covers RSDP/RSDT/XSDT/MADT checksums, truncation,
+bad signatures and malformed entries; `test_usb_hid.c` covers the boot report
+translator; `test_usb.c` covers interrupt endpoint discovery.
+`make verify-hw` boots four QEMU configurations: a plain PC, Q35 with AHCI,
+xHCI plus a USB keyboard (typing through the HID path), and xHCI plus a
+disposable USB mass-storage image.  The ATA and USB images live under
+`build/`; no physical disk is touched.
+
+### Limitations
+
+- ACPI is discovery only: no AML interpreter, no `_OSI`, no power management,
+  no interrupt-controller programming and no hotplug.
+- The driver registry matches one PCI device per driver; multiple controllers
+  of the same class are not enumerated as separate instances.
+- ATA supports one channel and two drives, LBA28 only; no secondary channel,
+  ATAPI, DMA, interrupt-driven I/O or AHCI/SATA driver.
+- USB HID supports the boot keyboard report only; no report descriptors, no
+  mouse, no consumer keys, no NKRO and no hub.  A background `USBHID` task
+  polls the interrupt endpoint, so both the shell and a ring 3 `SYS_READ`
+  receive keys.
+- USB interrupt transfers are polled; there is no MSI/interrupt-controller
+  support, so a device that never completes a transfer stays pending (the
+  endpoint is reset after a bounded timeout).
+
 ## Safety
 
 Every test runs in QEMU with an image file (`build/usb-test.img`), never a real
@@ -2004,8 +2131,9 @@ window.
 
 ## Known limitations
 
-- One IDE channel, one master drive, LBA28 only; no slave, no secondary bus, no
-  ATAPI, no DMA, no interrupts from the disk.
+- ATA supports one IDE channel and both drives, LBA28 only; no secondary bus,
+  no ATAPI, no DMA, no interrupts from the disk and no AHCI/SATA driver.  AHCI
+  controllers are detected and reported as unsupported.
 - PavanFS v1: 128 inodes, 6656-byte files, 208 entries per directory, 16 MiB
   volumes, single volume `C:`, no timestamps, no permissions, no sparse files,
   no symbolic links, no journal. Directories never shrink (removed entries are
@@ -2022,9 +2150,10 @@ window.
   there is no copy-on-write, no swap, no page reclaim and no NUMA. The kernel
   can address 4 GiB of physical memory (2 MiB boot pages); RAM above that is
   reported and ignored.
-- Page-table pages and heap pages are never returned to the PMM (the heap grows
-  and keeps its pages), and at most 8 demand-paged regions and 64 free virtual
-  ranges per window can exist at once.
+- Kernel heap pages are never returned to the PMM (the heap grows and keeps its
+  pages).  User page tables are pruned by `munmap` and all user pages are freed
+  at process exit; at most 8 demand-paged regions and 64 free virtual ranges
+  per window can exist at once.
 - User mode has no `fork`/`execve` pair: `SPAWN` starts a fresh image and
   `WAIT` collects it, but there are no signals, no shared memory, no threads
   inside a process and no `KILL` from ring 3. Programs can be embedded (PEXE or
@@ -2079,10 +2208,10 @@ window.
 - `MEMTEST` covers the allocators, not concurrency.
 - Serial input is still output-only, and there is no networking.
 - USB: one xHCI controller, root ports only (no hubs, so no devices behind a
-  hub), control and bulk endpoints only (no interrupt or isochronous
-  transfers), no streams, no UAS, no EHCI/UHCI companion controllers. Transfers
-  are polled, so a device that stops answering costs a timeout (1 s) per
-  request, and the controller interrupt is not enabled yet.
+  hub), control, bulk and one interrupt IN endpoint (used by the HID keyboard),
+  no isochronous transfers, no streams, no UAS, no EHCI/UHCI companion
+  controllers. Transfers are polled, so a device that stops answering costs a
+  timeout (1 s) per request, and the controller interrupt is not enabled yet.
 - USB storage: Bulk-Only Transport only, one LUN, SCSI block commands only (no
   `MODE SENSE`, no `START STOP UNIT`, so the drive is never spun down), one
   command at a time, and a surprise removal leaves the block device in place
@@ -2098,6 +2227,9 @@ window.
   present, so a normal boot from the internal disk with a stick plugged in also
   loses write access to that disk until the stick is removed and the machine
   rebooted.
+- ACPI is read-only discovery; the kernel does not execute AML, program the
+  interrupt controller from MADT, or support suspend/resume.  The USB HID
+  keyboard is boot-protocol only and its interrupt endpoint is polled.
 - Volumes are discovered from the MBR at boot only, so a partition table
   written after boot needs a reboot. FAT partitions (the `36 MiB` ESP of the
   USB image, `usb0p1`) are listed but read-only: PavanFS cannot use them and
@@ -2105,10 +2237,9 @@ window.
 
 ## Next milestone
 
-Milestone 17 is complete; the next milestone must be approved first. Natural
-candidates: `SYS_LSEEK` and `SYS_TRUNCATE` to remove the file API limitations
-above, heap shrinking (`SYS_HEAP_SHRINK`) and `mremap`, file-backed or shared
-mappings, signals and a user `KILL`/`EXEC` pair, partition-aware volumes
-(`mount 1` selecting `usb0p2` instead of the whole stick), named pipes or
-UNIX-style sockets, or a non-blocking `poll`/`select` over console, pipe and
-queue descriptors.
+Milestone 18 is complete; the next milestone must be approved first. Natural
+candidates: an AHCI/SATA driver with real hardware tests, ACPI interrupt and
+power-management support, a USB HID mouse and report-descriptor parser, a
+background HID polling task for ring 3 input, `SYS_LSEEK`/`SYS_TRUNCATE`, heap
+shrinking and `mremap`, file-backed mappings, signals, or a non-blocking
+`poll`/`select` over console, pipe and queue descriptors.

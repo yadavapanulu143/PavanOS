@@ -102,13 +102,20 @@ int xhci_address_device(uint32_t slot, uint8_t port, uint8_t speed,
                         uint8_t max_packet0);
 int xhci_update_ep0_packet(uint32_t slot, uint8_t max_packet0);
 int xhci_ep_configure(uint32_t slot, const struct usb_endpoint_info *in,
-                      const struct usb_endpoint_info *out, uint8_t *in_id,
-                      uint8_t *out_id);
+                      const struct usb_endpoint_info *out,
+                      const struct usb_endpoint_info *interrupt_in,
+                      uint8_t *in_id, uint8_t *out_id);
 int xhci_control(uint32_t slot, uint8_t request_type, uint8_t request,
                  uint16_t value, uint16_t index, void *data, uint16_t length,
                  uint32_t *transferred);
 int xhci_bulk(uint32_t slot, uint8_t endpoint_id, void *data, uint32_t length,
               uint32_t *transferred);
+
+/* Polled interrupt IN.  The first call queues a transfer and returns 0; later
+ * calls return 0 while the device NAKs, 1 when a report arrived, or a negative
+ * XHCI_* error. */
+int xhci_interrupt_poll(uint32_t slot, uint8_t endpoint_id, void *data,
+                        uint32_t length, uint32_t *transferred);
 int xhci_endpoint_reset(uint32_t slot, uint8_t endpoint_id);
 
 /* Endpoint 0 max packet size for a port speed, as a power of two. */

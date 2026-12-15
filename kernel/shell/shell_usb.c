@@ -9,6 +9,7 @@
 #include <shell_cmds.h>
 #include <stdint.h>
 #include <usb_core.h>
+#include <usb_hid.h>
 #include <usb_storage.h>
 #include <volumes.h>
 #include <vfs.h>
@@ -149,7 +150,7 @@ int cmd_usb(struct shell_state *state, const struct shell_args *args)
         for (uint32_t k = used; k < 6; k++)
             console_putc(' ');
 
-        put_text(usb_device_class_name(device), 15);
+        put_text(usb_device_class_name(device), 16);
         kprintf("%s / %s\n", device->vendor, device->product);
     }
 
@@ -219,6 +220,21 @@ int cmd_usbinfo(struct shell_state *state, const struct shell_args *args)
     if (device->ep_out_id != 0)
         kprintf("  Bulk OUT        DCI %u, %u-byte packets\n",
                 device->ep_out_id, device->ep_out_max);
+
+    for (int i = 0; i < usb_hid_count(); i++) {
+        const struct usb_hid_info *hid = usb_hid_at(i);
+
+        if (hid == 0 || hid->slot != device->slot)
+            continue;
+
+        kprintf("\nHID keyboard\n");
+        kprintf("  State           %s\n", hid->ready ? "ready" : "unavailable");
+        kprintf("  Reports         %u, keys %u, errors %u\n",
+                (unsigned)hid->reports, (unsigned)hid->keys,
+                (unsigned)hid->errors);
+        kprintf("  Last error      %s\n",
+                hid->last_error[0] ? hid->last_error : "none");
+    }
 
     for (int i = 0; i < usb_storage_count(); i++) {
         const struct usb_storage_info *storage = usb_storage_at(i);

@@ -49,6 +49,12 @@ struct mb2_tag_string {
     char text[];
 } __attribute__((packed));
 
+struct mb2_tag_acpi {
+    uint32_t type;
+    uint32_t size;
+    uint64_t rsdp_address;
+} __attribute__((packed));
+
 struct mb2_tag_basic_meminfo {
     uint32_t type;
     uint32_t size;

@@ -126,6 +126,21 @@ int usb_bulk_out(struct usb_device *device, const void *data, uint32_t length,
                              : (rc == XHCI_ETIMEOUT ? USB_ETIMEOUT : USB_EIO);
 }
 
+int usb_interrupt_poll(struct usb_device *device, void *data, uint32_t length,
+                       uint32_t *transferred)
+{
+    if (device == 0 || !device->present || device->ep_int_in_id == 0)
+        return USB_ENODEV;
+
+    int rc = xhci_interrupt_poll(device->slot, device->ep_int_in_id, data,
+                                 length, transferred);
+
+    if (rc < 0)
+        return rc == XHCI_ESTALL ? USB_ESTALL : USB_EIO;
+
+    return rc;
+}
+
 static int read_descriptor(struct usb_device *device, uint8_t type, uint8_t index,
                            void *buffer, uint16_t length, uint32_t *transferred)
 {
@@ -270,11 +285,16 @@ static int enumerate_port(uint32_t port, uint8_t speed)
 
     struct usb_endpoint_info bulk_in;
     struct usb_endpoint_info bulk_out;
+    struct usb_endpoint_info interrupt_in;
+    bool have_bulk = usb_find_bulk_pair(interface, &bulk_in, &bulk_out);
+    bool have_interrupt = usb_find_interrupt_in(interface, &interrupt_in);
 
-    if (usb_find_bulk_pair(interface, &bulk_in, &bulk_out)) {
-        int ep_rc = xhci_ep_configure(slot, &bulk_in, &bulk_out,
+    if (have_bulk || have_interrupt) {
+        int ep_rc = xhci_ep_configure(slot,
+                                      have_bulk ? &bulk_in : 0,
+                                      have_bulk ? &bulk_out : 0,
+                                      have_interrupt ? &interrupt_in : 0,
                                       &device->ep_in_id, &device->ep_out_id);
-
 
         if (ep_rc != XHCI_OK) {
             device->present = false;
@@ -282,8 +302,16 @@ static int enumerate_port(uint32_t port, uint8_t speed)
             return USB_EIO;
         }
 
-        device->ep_in_max = bulk_in.max_packet;
-        device->ep_out_max = bulk_out.max_packet;
+        if (have_bulk) {
+            device->ep_in_max = bulk_in.max_packet;
+            device->ep_out_max = bulk_out.max_packet;
+        }
+
+        if (have_interrupt) {
+            device->ep_int_in_id = (uint8_t)((interrupt_in.address &
+                                              USB_EP_NUMBER_MASK) * 2u + 1u);
+            device->ep_int_in_max = interrupt_in.max_packet;
+        }
     }
 
     device->mass_storage = interface->class_code == USB_CLASS_MASS_STORAGE &&

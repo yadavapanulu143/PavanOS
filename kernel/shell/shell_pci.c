@@ -210,6 +210,9 @@ static void print_detail(const struct pci_device *dev)
     kprintf("  Header type     %02x (%s)\n", dev->header_type,
             pci_header_type_name(dev->header_type));
 
+    if (pci_is_ahci_controller(dev))
+        kprintf("  Driver          AHCI/SATA (not implemented)\n");
+
     uint16_t command = pci_read16(ops, dev->address, PCI_COMMAND);
 
     kprintf("  Command         %04x (%s%s%s)\n", command,
@@ -236,6 +239,16 @@ static void print_detail(const struct pci_device *dev)
         else if (dev->bars[i].address != 0 || dev->bars[i].size != 0)
             print_bar_line(i, &dev->bars[i]);
     }
+}
+
+void shell_pci_print(void)
+{
+    if (!pci_ready()) {
+        kprintf("The PCI bus was not probed.\n");
+        return;
+    }
+
+    print_table(pci_devices());
 }
 
 int cmd_pci(struct shell_state *state, const struct shell_args *args)
@@ -269,6 +282,6 @@ int cmd_pci(struct shell_state *state, const struct shell_args *args)
         return SHELL_CONTINUE;
     }
 
-    print_table(table);
+    shell_pci_print();
     return SHELL_CONTINUE;
 }

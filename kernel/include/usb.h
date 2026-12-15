@@ -56,6 +56,11 @@
 #define USB_CLASS_PER_INTERFACE 0x00
 #define USB_CLASS_MASS_STORAGE 0x08
 #define USB_CLASS_HUB 0x09
+#define USB_CLASS_HID 0x03
+
+/* HID boot subclass and keyboard protocol. */
+#define USB_HID_SUBCLASS_BOOT 0x01
+#define USB_HID_PROTOCOL_KEYBOARD 0x01
 
 /* Mass storage subclass/protocol. */
 #define USB_MSC_SUBCLASS_SCSI 0x06
@@ -161,6 +166,10 @@ int usb_parse_config(const uint8_t *data, uint32_t length,
 bool usb_find_bulk_pair(const struct usb_interface_info *interface,
                         struct usb_endpoint_info *in,
                         struct usb_endpoint_info *out);
+
+/* Find an interrupt IN endpoint in an interface. Returns false when absent. */
+bool usb_find_interrupt_in(const struct usb_interface_info *interface,
+                           struct usb_endpoint_info *in);
 
 const char *usb_class_name(uint8_t class_code);
 const char *usb_speed_name(uint8_t speed);

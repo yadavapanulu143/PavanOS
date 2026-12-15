@@ -7,11 +7,13 @@
  * normalises them into one structure, so everything below is shared.
  */
 
+#include <acpi.h>
 #include <ata.h>
 #include <block.h>
 #include <bootinfo.h>
 #include <console.h>
 #include <dma.h>
+#include <driver.h>
 #include <gdt.h>
 #include <heap.h>
 #include <io.h>
@@ -32,6 +34,7 @@
 #include <user.h>
 #include <user_fs.h>
 #include <usb_core.h>
+#include <usb_hid.h>
 #include <usb_storage.h>
 #include <vfs.h>
 #include <volumes.h>
@@ -40,6 +43,73 @@
 #include <xhci.h>
 
 static const char *memory_error;
+
+static int xhci_probe(const struct driver_device *device)
+{
+    (void)device;
+    return xhci_init();
+}
+
+static const struct driver boot_drivers[] = {
+    {
+        .name = "xhci",
+        .description = "USB xHCI host controller",
+        .bus = DRIVER_BUS_PCI,
+        .match = {
+            .class_code = PCI_CLASS_SERIAL_BUS,
+            .subclass = PCI_SUBCLASS_USB,
+            .prog_if = PCI_USB_PROG_IF_XHCI,
+            .mask = DRIVER_MATCH_CLASS | DRIVER_MATCH_SUBCLASS |
+                    DRIVER_MATCH_PROG_IF,
+        },
+        .probe = xhci_probe,
+    },
+    {
+        .name = "ata-pio",
+        .description = "ATA PIO primary channel",
+        .bus = DRIVER_BUS_PLATFORM,
+    },
+    {
+        .name = "ahci",
+        .description = "AHCI/SATA (not implemented)",
+        .bus = DRIVER_BUS_PCI,
+        .match = {
+            .class_code = PCI_CLASS_STORAGE,
+            .subclass = PCI_SUBCLASS_SATA,
+            .prog_if = PCI_SATA_PROG_IF_AHCI,
+            .mask = DRIVER_MATCH_CLASS | DRIVER_MATCH_SUBCLASS |
+                    DRIVER_MATCH_PROG_IF,
+        },
+    },
+    {
+        .name = "usb-storage",
+        .description = "USB mass storage (BOT/SCSI)",
+        .bus = DRIVER_BUS_USB,
+    },
+    {
+        .name = "usb-hid",
+        .description = "USB HID boot keyboard",
+        .bus = DRIVER_BUS_USB,
+    },
+    {
+        .name = "acpi",
+        .description = "ACPI read-only discovery",
+        .bus = DRIVER_BUS_ACPI,
+    },
+};
+
+static const size_t boot_driver_count =
+    sizeof(boot_drivers) / sizeof(boot_drivers[0]);
+
+static void usb_hid_task(void *arg)
+{
+    (void)arg;
+
+    for (;;) {
+        (void)usb_hid_poll();
+        thread_sleep(1);
+    }
+}
 
 /* Bring up physical memory, paging, the kernel heap and DMA buffers.  Nothing
  * is printed here: on UEFI the screen only becomes visible once the
@@ -167,6 +237,33 @@ void kmain(uint32_t magic, uint32_t mb_info)
     else
         kprintf("PCI: no devices found\n");
 
+    /* ACPI is read-only discovery: it never writes firmware memory and never
+     * programs power management. */
+    int acpi_rc = acpi_init();
+
+    if (acpi_rc == ACPI_OK) {
+        const struct acpi_info *acpi = acpi_info();
+
+        if (acpi->have_madt)
+            kprintf("ACPI: %s, %u tables, %u local APIC%s\n",
+                    acpi->root_signature, (unsigned)acpi->table_count,
+                    (unsigned)acpi->madt.enabled_local_apics,
+                    acpi->madt.enabled_local_apics == 1 ? "" : "s");
+        else
+            kprintf("ACPI: %s, %u tables, MADT absent\n",
+                    acpi->root_signature, (unsigned)acpi->table_count);
+    } else {
+        kprintf("ACPI: %s\n", acpi_status_string(acpi_rc));
+    }
+
+    driver_reset();
+
+    for (size_t i = 0; i < boot_driver_count; i++)
+        (void)driver_register(&boot_drivers[i]);
+
+    (void)driver_bind("acpi", NULL, acpi_rc, acpi_status_string(acpi_rc));
+    (void)driver_probe_all(pci_devices());
+
     /* Multitasking: process table, idle thread and the round-robin scheduler.
      * The timer is programmed but stays masked until interrupts are on. */
     if (thread_init() != THREAD_OK) {
@@ -223,13 +320,22 @@ void kmain(uint32_t magic, uint32_t mb_info)
     int disk = ata_init();
     bool have_disk = disk >= 0;
 
+    (void)driver_bind("ata-pio", NULL, have_disk ? 0 : disk,
+                      have_disk ? "primary channel" : block_status_string(disk));
+
     if (have_disk)
         kprintf("Disk: ATA PIO %s, %u sectors (%u KiB)\n", ata_model(),
                 ata_sector_count(), ata_sector_count() / 2);
     else
         kprintf("Disk: none (%s)\n", block_status_string(disk));
 
-    int usb_rc = xhci_init();
+    const struct driver_entry *xhci_entry = driver_find("xhci");
+    int usb_rc = xhci_ready()
+                     ? XHCI_OK
+                     : (xhci_entry != NULL &&
+                                xhci_entry->state == DRIVER_FAILED
+                            ? xhci_entry->status
+                            : XHCI_ENODEV);
 
     if (usb_rc == XHCI_OK) {
         const struct xhci_info *info = xhci_info();
@@ -244,7 +350,19 @@ void kmain(uint32_t magic, uint32_t mb_info)
 
         kprintf("USB: %d device%s\n", devices, devices == 1 ? "" : "s");
 
+        int hid_count = usb_hid_init();
+
+        if (hid_count > 0) {
+            kprintf("USB: %d HID keyboard%s\n", hid_count,
+                    hid_count == 1 ? "" : "s");
+            (void)driver_bind("usb-hid", NULL, 0, "boot keyboard");
+            (void)thread_spawn("USBHID", usb_hid_task, NULL);
+        }
+
         int volumes = usb_storage_init();
+
+        (void)driver_bind("usb-storage", NULL, volumes > 0 ? 0 : -2,
+                          volumes > 0 ? "mass storage" : "no volume");
 
         for (int i = 0; i < volumes; i++) {
             const struct usb_storage_info *storage = usb_storage_at(i);

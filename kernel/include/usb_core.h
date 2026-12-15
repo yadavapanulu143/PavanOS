@@ -22,8 +22,10 @@ struct usb_device {
     uint8_t speed;
     uint8_t ep_in_id;       /* xHCI endpoint id (DCI) */
     uint8_t ep_out_id;
+    uint8_t ep_int_in_id;
     uint16_t ep_in_max;
     uint16_t ep_out_max;
+    uint16_t ep_int_in_max;
     uint8_t interface_number;
     uint8_t interface_class;
     uint8_t interface_subclass;
@@ -49,6 +51,10 @@ int usb_bulk_in(struct usb_device *device, void *data, uint32_t length,
                 uint32_t *transferred);
 int usb_bulk_out(struct usb_device *device, const void *data, uint32_t length,
                  uint32_t *transferred);
+
+/* Polled interrupt IN: 1 = report ready, 0 = still pending, negative = error. */
+int usb_interrupt_poll(struct usb_device *device, void *data, uint32_t length,
+                       uint32_t *transferred);
 
 const char *usb_device_class_name(const struct usb_device *device);
 

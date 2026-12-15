@@ -111,8 +111,8 @@ TEST_BIN    := $(BUILD)/tests
 	usb-image verify-usb-image run-usb-image \
 	fault-iso verify-faults usb run-usb \
 	test test-host test-qemu disk disk-fresh run-disk clean
-.PHONY: verify-user verify-userfs verify-elf verify-process verify-libc \
-        verify-heap verify-blocking verify-ipc verify-vm
+.PHONY:     verify-user verify-userfs verify-elf verify-process verify-libc \
+        verify-heap verify-blocking verify-ipc verify-vm verify-hw
 
 all: kernel
 
@@ -375,6 +375,11 @@ verify-sched: $(ISO)
 verify-usb: $(ISO)
 	python3 scripts/verify-usb.py $(ISO)
 
+# M18 hardware compatibility: PCI, ACPI, driver registry, AHCI detection,
+# ATA diagnostics and USB HID keyboard.
+verify-hw: $(ISO)
+	python3 scripts/verify-hw.py $(ISO)
+
 # Ring 3 user mode and file system syscalls over a persistent volume.
 verify-user: $(ISO)
 	python3 scripts/verify-user.py $(ISO)
@@ -404,7 +409,8 @@ HOST_TESTS := $(TEST_BIN)/test_kb_translate $(TEST_BIN)/test_char_queue \
 	$(TEST_BIN)/test_ustring $(TEST_BIN)/test_umemory \
 	$(TEST_BIN)/test_uformat $(TEST_BIN)/test_ustdlib \
 	$(TEST_BIN)/test_uheap $(TEST_BIN)/test_wait_queue \
-	$(TEST_BIN)/test_ipc $(TEST_BIN)/test_vm_policy $(TEST_BIN)/test_pf
+	$(TEST_BIN)/test_ipc $(TEST_BIN)/test_vm_policy $(TEST_BIN)/test_pf \
+	$(TEST_BIN)/test_driver $(TEST_BIN)/test_acpi $(TEST_BIN)/test_usb_hid
 
 test-host: $(HOST_TESTS)
 	@for test in $(HOST_TESTS); do echo "== $$test"; $$test || exit 1; done
@@ -533,6 +539,20 @@ $(TEST_BIN)/test_pf: tests/host/test_pf.c kernel/lib/pf.c
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
 
+$(TEST_BIN)/test_driver: tests/host/test_driver.c kernel/lib/driver.c \
+		kernel/lib/kstring.c
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
+
+$(TEST_BIN)/test_acpi: tests/host/test_acpi.c kernel/lib/acpi.c \
+		kernel/lib/kstring.c
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
+
+$(TEST_BIN)/test_usb_hid: tests/host/test_usb_hid.c kernel/lib/usb_hid.c
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
+
 $(TEST_BIN)/test_pit: tests/host/test_pit.c
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
@@ -579,6 +599,7 @@ test-qemu: $(ISO) $(ELF_TEST_IMG) $(PROCESS_TEST_IMG) $(LIBC_TEST_IMG)
 	python3 scripts/verify-memory.py $(ISO)
 	python3 scripts/verify-sched.py $(ISO)
 	python3 scripts/verify-usb.py $(ISO)
+	python3 scripts/verify-hw.py $(ISO)
 	python3 scripts/verify-user.py $(ISO)
 	python3 scripts/verify-userfs.py $(ISO)
 	python3 scripts/verify-elf.py $(ISO) $(ELF_TEST_IMG)

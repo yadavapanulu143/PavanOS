@@ -84,6 +84,7 @@
 #define EP_TYPE_BULK_OUT 2
 #define EP_TYPE_CONTROL 4
 #define EP_TYPE_BULK_IN 6
+#define EP_TYPE_INTERRUPT_IN 7
 
 #define TRB_CYCLE 0x00000001u
 #define TRB_LINK_TC 0x00000002u
@@ -124,13 +125,21 @@ struct xhci_slot {
     uint8_t max_packet0;
     uint8_t ep_in_id;
     uint8_t ep_out_id;
+    uint8_t ep_int_id;
     uint16_t ep_in_max;
     uint16_t ep_out_max;
+    uint16_t ep_int_max;
+    uint8_t ep_int_interval;
     struct dma_buffer device_ctx;
     struct dma_buffer input_ctx;
     struct xhci_ring ep0;
     struct xhci_ring ep_in;
     struct xhci_ring ep_out;
+    struct xhci_ring ep_int;
+    struct dma_buffer ep_int_buf;
+    uint32_t ep_int_length;
+    uint64_t ep_int_tick;
+    bool ep_int_pending;
 };
 
 static struct {
@@ -536,9 +545,9 @@ static void input_clear(struct xhci_slot *slot)
 }
 
 static void write_ep_context(uint32_t *context, uint8_t type, uint16_t max_packet,
-                             uint64_t ring_phys)
+                             uint64_t ring_phys, uint8_t interval)
 {
-    context[0] = 0;                                     /* EP state, interval */
+    context[0] = (uint32_t)interval << 16;              /* EP state, interval */
     context[1] = (3u << 1) | ((uint32_t)type << 3) |
                  ((uint32_t)max_packet << 16);          /* CErr, type, MPS */
     context[2] = (uint32_t)(ring_phys & 0xFFFFFFF0u) | 1u;   /* DCS = 1 */
@@ -582,6 +591,10 @@ static void free_setup(void)
             dma_free(&slot->ep_in.dma);
         if (slot->ep_out.dma.in_use)
             dma_free(&slot->ep_out.dma);
+        if (slot->ep_int.dma.in_use)
+            dma_free(&slot->ep_int.dma);
+        if (slot->ep_int_buf.in_use)
+            dma_free(&slot->ep_int_buf);
         if (slot->device_ctx.in_use)
             dma_free(&slot->device_ctx);
         if (slot->input_ctx.in_use)
@@ -1006,6 +1019,10 @@ int xhci_slot_disable(uint32_t slot)
         dma_free(&state->ep_in.dma);
     if (state->ep_out.dma.in_use)
         dma_free(&state->ep_out.dma);
+    if (state->ep_int.dma.in_use)
+        dma_free(&state->ep_int.dma);
+    if (state->ep_int_buf.in_use)
+        dma_free(&state->ep_int_buf);
     if (state->device_ctx.in_use)
         dma_free(&state->device_ctx);
     if (state->input_ctx.in_use)
@@ -1070,7 +1087,7 @@ int xhci_address_device(uint32_t slot, uint8_t port, uint8_t speed,
     slot_context[1] = (uint32_t)port << 16;
 
     write_ep_context(ep0, EP_TYPE_CONTROL,
-                     (uint16_t)(1u << max_packet0), state->ep0.dma.phys);
+                     (uint16_t)(1u << max_packet0), state->ep0.dma.phys, 0);
 
     int rc = command_address_device(slot, state->input_ctx.phys);
 
@@ -1106,14 +1123,15 @@ int xhci_update_ep0_packet(uint32_t slot, uint8_t max_packet0)
     slot_context[1] = (uint32_t)state->port << 16;
 
     write_ep_context(input_ep_context(state, 1), EP_TYPE_CONTROL,
-                     (uint16_t)(1u << max_packet0), state->ep0.dma.phys);
+                     (uint16_t)(1u << max_packet0), state->ep0.dma.phys, 0);
 
     return command_evaluate_context(slot, state->input_ctx.phys);
 }
 
 int xhci_ep_configure(uint32_t slot, const struct usb_endpoint_info *in,
-                      const struct usb_endpoint_info *out, uint8_t *in_id,
-                      uint8_t *out_id)
+                      const struct usb_endpoint_info *out,
+                      const struct usb_endpoint_info *interrupt_in,
+                      uint8_t *in_id, uint8_t *out_id)
 {
     if (!hc.ready)
         return XHCI_EINVAL;
@@ -1139,7 +1157,7 @@ int xhci_ep_configure(uint32_t slot, const struct usb_endpoint_info *in,
             return XHCI_ENOMEM;
 
         write_ep_context(input_ep_context(state, dci), EP_TYPE_BULK_IN,
-                         in->max_packet, state->ep_in.dma.phys);
+                         in->max_packet, state->ep_in.dma.phys, 0);
 
         control[1] |= 1u << dci;
         state->ep_in_id = dci;
@@ -1155,11 +1173,37 @@ int xhci_ep_configure(uint32_t slot, const struct usb_endpoint_info *in,
             return XHCI_ENOMEM;
 
         write_ep_context(input_ep_context(state, dci), EP_TYPE_BULK_OUT,
-                         out->max_packet, state->ep_out.dma.phys);
+                         out->max_packet, state->ep_out.dma.phys, 0);
 
         control[1] |= 1u << dci;
         state->ep_out_id = dci;
         state->ep_out_max = out->max_packet;
+        entries++;
+    }
+
+    if (interrupt_in != 0) {
+        uint8_t number = interrupt_in->address & USB_EP_NUMBER_MASK;
+        uint8_t dci = (uint8_t)(number * 2u + 1u);
+
+        if (ring_init(&state->ep_int, XHCI_RING_TRBS) != XHCI_OK)
+            return XHCI_ENOMEM;
+
+        uint8_t interval = interrupt_in->interval;
+
+        /* High/super speed encode 2^(bInterval-1); full/low speed use the
+         * frame count directly. */
+        if ((state->speed == USB_SPEED_HIGH ||
+             state->speed == USB_SPEED_SUPER) && interval > 0)
+            interval--;
+
+        write_ep_context(input_ep_context(state, dci), EP_TYPE_INTERRUPT_IN,
+                         interrupt_in->max_packet, state->ep_int.dma.phys,
+                         interval);
+
+        control[1] |= 1u << dci;
+        state->ep_int_id = dci;
+        state->ep_int_max = interrupt_in->max_packet;
+        state->ep_int_interval = interrupt_in->interval;
         entries++;
     }
 
@@ -1364,6 +1408,92 @@ int xhci_bulk(uint32_t slot, uint8_t endpoint_id, void *data, uint32_t length,
     return rc;
 }
 
+int xhci_interrupt_poll(uint32_t slot, uint8_t endpoint_id, void *data,
+                        uint32_t length, uint32_t *transferred)
+{
+    if (!hc.ready)
+        return XHCI_EINVAL;
+
+    struct xhci_slot *state = slot_for(slot);
+
+    if (state == 0 || !state->used || endpoint_id != state->ep_int_id ||
+        length == 0 || length > state->ep_int_max)
+        return XHCI_EINVAL;
+
+    if (transferred != 0)
+        *transferred = 0;
+
+    if (!state->ep_int_pending) {
+        if (!state->ep_int_buf.in_use) {
+            if (dma_alloc(length, 64, &state->ep_int_buf) != DMA_OK)
+                return XHCI_ENOMEM;
+            state->ep_int_length = length;
+        }
+
+        struct xhci_trb *trb = ring_push(&state->ep_int);
+
+        trb->param_lo = (uint32_t)state->ep_int_buf.phys;
+        trb->param_hi = (uint32_t)(state->ep_int_buf.phys >> 32);
+        trb->status = length;
+        trb->control |= TRB_TYPE(TRB_NORMAL) | TRB_IOC | TRB_DIR_IN;
+
+        doorbell(slot, endpoint_id);
+        state->ep_int_pending = true;
+        state->ep_int_tick = pit_ticks();
+        return 0;
+    }
+
+    /* Recover if another transfer path discarded our completion event. */
+    if (pit_ticks() - state->ep_int_tick > 2000) {
+        (void)xhci_endpoint_reset(slot, endpoint_id);
+        state->ep_int_pending = false;
+        return 0;
+    }
+
+    while (event_pending()) {
+        struct xhci_trb event;
+
+        if (event_pop(&event) != XHCI_OK)
+            break;
+
+        uint32_t event_type = (event.control >> 10) & 0x3Fu;
+
+        if (event_type != TRB_TRANSFER_EVENT)
+            continue;
+
+        if (((event.control >> 24) & 0xFFu) != slot ||
+            ((event.control >> 16) & 0x1Fu) != endpoint_id)
+            continue;
+
+        state->ep_int_pending = false;
+        hc.info.transfers++;
+
+        uint32_t code = (event.status >> 24) & 0xFFu;
+        uint32_t residue = event.status & 0xFFFFFFu;
+        uint32_t moved = residue <= length ? length - residue : 0;
+
+        if (transferred != 0)
+            *transferred = moved;
+
+        if (code == CC_STALL) {
+            hc.info.errors++;
+            return XHCI_ESTALL;
+        }
+
+        if (code != CC_SUCCESS && code != CC_SHORT_PACKET) {
+            hc.info.errors++;
+            return XHCI_EIO;
+        }
+
+        if (moved > 0)
+            memcpy(data, state->ep_int_buf.virt, moved);
+
+        return 1;
+    }
+
+    return 0;
+}
+
 int xhci_endpoint_reset(uint32_t slot, uint8_t endpoint_id)
 {
     if (!hc.ready)
@@ -1382,6 +1512,8 @@ int xhci_endpoint_reset(uint32_t slot, uint8_t endpoint_id)
         ring = &state->ep_in;
     else if (endpoint_id == state->ep_out_id)
         ring = &state->ep_out;
+    else if (endpoint_id == state->ep_int_id)
+        ring = &state->ep_int;
 
     if (ring == 0)
         return XHCI_EINVAL;

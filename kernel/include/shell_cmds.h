@@ -20,6 +20,14 @@ int cmd_memtest(struct shell_state *state, const struct shell_args *args);
 
 /* PCI diagnostics (shell/shell_pci.c). */
 int cmd_pci(struct shell_state *state, const struct shell_args *args);
+void shell_pci_print(void);
+
+/* Hardware diagnostics (shell/shell_hw.c). */
+int cmd_acpi(struct shell_state *state, const struct shell_args *args);
+int cmd_ata(struct shell_state *state, const struct shell_args *args);
+int cmd_devices(struct shell_state *state, const struct shell_args *args);
+int cmd_drivers(struct shell_state *state, const struct shell_args *args);
+int cmd_hwinfo(struct shell_state *state, const struct shell_args *args);
 
 /* USB diagnostics and volumes (shell/shell_usb.c). */
 int cmd_usb(struct shell_state *state, const struct shell_args *args);

@@ -147,6 +147,16 @@ static void parse_multiboot2(uint32_t info_addr, struct boot_info *out)
             }
             break;
         }
+        case MB2_TAG_ACPI_OLD:
+        case MB2_TAG_ACPI_NEW: {
+            const struct mb2_tag_acpi *acpi = (const struct mb2_tag_acpi *)tag;
+
+            if (tag->size >= sizeof(*acpi) && acpi->rsdp_address != 0) {
+                out->acpi_rsdp_phys = acpi->rsdp_address;
+                out->flags |= BOOT_FLAG_ACPI;
+            }
+            break;
+        }
         case MB2_TAG_EFI32:
         case MB2_TAG_EFI64:
             out->firmware = BOOT_FIRMWARE_UEFI;

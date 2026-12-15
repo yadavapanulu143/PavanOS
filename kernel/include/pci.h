@@ -13,7 +13,7 @@
  * tests. Nothing in this header touches I/O ports.
  */
 
-#define PCI_MAX_DEVICES 32
+#define PCI_MAX_DEVICES 64
 #define PCI_MAX_BARS 6
 #define PCI_VENDOR_ID 0x00
 #define PCI_DEVICE_ID 0x02
@@ -45,6 +45,8 @@
 #define PCI_CLASS_SERIAL_BUS 0x0Cu
 
 #define PCI_SUBCLASS_USB 0x03u
+#define PCI_SUBCLASS_SATA 0x06u
+#define PCI_SATA_PROG_IF_AHCI 0x01u
 
 /* Programming interfaces of the USB serial bus subclass. */
 #define PCI_USB_PROG_IF_UHCI 0x00u
@@ -140,6 +142,11 @@ const struct pci_device *pci_find_class(const struct pci_table *table,
 const struct pci_device *pci_find_device(const struct pci_table *table,
                                          uint16_t vendor_id, uint16_t device_id);
 bool pci_is_usb_controller(const struct pci_device *device);
+bool pci_is_ahci_controller(const struct pci_device *device);
+const struct pci_device *pci_find_class_prog_if(const struct pci_table *table,
+                                                uint8_t class_code,
+                                                uint8_t subclass,
+                                                uint8_t prog_if);
 const char *pci_class_name(uint8_t class_code, uint8_t subclass);
 const char *pci_usb_prog_if_name(uint8_t prog_if);
 const char *pci_header_type_name(uint8_t header_type);

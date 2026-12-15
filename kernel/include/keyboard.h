@@ -15,6 +15,7 @@ void keyboard_handler(void);
 /* Consumer API used by the shell. */
 bool keyboard_has_input(void);
 int keyboard_read_char(void);                 /* -1 when empty */
+bool keyboard_inject_char(char c);            /* USB HID and other sources */
 
 /* Block the calling kernel thread until the keyboard queue is non-empty or
  * console ownership changes.  Used by the shell line editor. */

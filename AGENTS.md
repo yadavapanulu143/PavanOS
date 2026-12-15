@@ -7,7 +7,7 @@ CMD-style shell, text mode only (VGA + COM1). No GUI, no third-party kernel code
 
 ```bash
 make iso            # build/kernel.elf + build/pavanos.iso (GRUB El Torito)
-make test           # host unit tests + every QEMU verification (slow, ~12 min)
+make test           # host unit tests + every QEMU verification (slow, ~20 min)
 make test-host      # host unit tests only (fast)
 make verify         # boot banner (VGA + serial)
 make verify-keyboard
@@ -25,6 +25,7 @@ make verify-heap    # user heap: malloc/calloc/realloc, fragmentation, KILL
 make verify-blocking # blocking SYS_READ, wait queues, timeouts, Ctrl+C
 make verify-ipc      # pipes, message queues, descriptor inheritance, pipelines
 make verify-vm       # user mmap/munmap/mprotect, guard pages, page reclaim
+make verify-hw       # PCI/ACPI/driver registry, ATA, AHCI detection, USB HID
 make verify-faults  # fault injection (#BP, #PF) must panic and halt
 make run-disk       # interactive boot with a disk image
 make run-usb        # interactive boot with a USB stick (qemu-xhci)
@@ -59,9 +60,11 @@ kernel/kmain.c   boot sequence: console, IDT/PIC/keyboard, memory, threads,
                  timer, disk, shell
 kernel/arch/     idt.c, isr_stubs.S, isr.c, pic.c, thread.c, thread_stub.S,
                  syscall.c (int 0x80), user.c (ring 3 setup, iretq, faults)
-kernel/drivers/  vga, serial, keyboard, kb_translate, ata (polled PIO), pit,
+kernel/drivers/  vga, serial, keyboard, kb_translate, ata (polled PIO, both
+                 primary-channel drives), pit, acpi (RSDP/RSDT/XSDT discovery),
                  xhci (host controller), usb_core (enumeration),
-                 usb_storage (Bulk-Only Transport + SCSI)
+                 usb_storage (Bulk-Only Transport + SCSI), usb_hid (boot
+                 keyboard over a polled interrupt IN endpoint)
 kernel/fs/       block registry, vfs dispatch, pfs (disk), memfs (fallback),
                  user_fs (ring 3 file syscalls, descriptor table and hooks),
                  user_exec (SPAWN/EXEC image loading)
@@ -71,13 +74,15 @@ kernel/lib/      pure helpers: kstring, ascii, path, shell_parse, char_queue,
                  memmap, physmap, vrange, heap, proc, sched, wait_queue,
                  pf (page-fault error decode), vm_policy (user VM requests),
                  ipc (pipes and message queues), pci (config space),
-                 usb (descriptors), usb_msc (CBW/CSW/SCSI),
+                 acpi (RSDP/RSDT/XSDT/MADT validation), driver (registry and
+                 PCI matching), usb (descriptors), usb_msc (CBW/CSW/SCSI),
                  uptr (user pointer arithmetic), user_image (PEXE header),
                  elf (ELF64 validation and load plan), fdtable (per-process
                  descriptors) (host-testable)
 kernel/shell/    shell.c (line editor), shell_cmds.c, shell_mem.c (MEM/MEMTEST),
                  shell_sched.c (TASKLIST/KILL/START/SCHED + built-in tasks),
                  shell_pci.c (PCI), shell_usb.c (USB/USBINFO/MOUNT),
+                 shell_hw.c (ACPI/ATA/DEVICES/DRIVERS/HWINFO),
                  shell_user.c (RUN/EXEC/USERINFO)
 user/            user.ld, elf.ld, elf_start.S, runtime.c/h (syscall wrappers)
                  and the ring 3 programs
@@ -99,10 +104,37 @@ tests/data/      sample.txt for the library demo image
 scripts/         qemu_harness.py, mkuser.py (PEXE/ELF tables and malformed
                  fixtures), mkfs_pfs.py (formatted images with files), and
                  verify-*.py driven by QEMU serial/sendkey (verify-vm.py for
-                 mmap/mprotect/guard-page coverage)
+                 mmap/mprotect/guard-page coverage, verify-hw.py for PCI/ACPI/
+                 driver/ATA/AHCI/USB-HID coverage)
 ```
 
 ## Invariants
+
+- M18 driver registry: descriptors are static and copied into a fixed
+  `DRIVER_MAX` table.  `driver_probe_all()` binds one PCI device per driver,
+  runs a probe at most once and records `matched` (no probe), `active` or
+  `failed`; never advertise an unimplemented driver as active.  AHCI is
+  matched but intentionally has no probe.
+- ACPI is read-only discovery: `kernel/lib/acpi.c` validates the RSDP v1/v2
+  checksums and length, the RSDT/XSDT header and every table checksum.  The
+  MADT header is 44 bytes (36-byte table header + local-APIC address + flags);
+  entries carry their own length and truncation is rejected.  Never write
+  firmware memory, execute AML or program power management.
+- ATA probes both drives on the primary channel, registers each usable drive
+  as its own `block_device` (`ata0`, `ata1`) and uses LBA28 PIO only.  Keep
+  identify strings byte-swapped per word, bound requests to 256 sectors and
+  the drive's sector count, and return `BLOCK_ENODEV`/`BLOCK_ETIMEOUT` for a
+  floating bus or a stuck `BSY`.  No AHCI/SATA driver is present.
+- USB HID uses a boot-protocol keyboard report on a polled interrupt IN
+  endpoint.  `usb_find_interrupt_in()` selects endpoint type 3 with the IN
+  bit; `xhci_ep_configure()` adds the interrupt ring and type 7 context.
+  Never poll GET_REPORT: QEMU NAKs it while idle, turning every poll into a
+  timeout and leaving a stale TRB.  `usb_hid_poll()` takes the preemption lock
+  because both the background `USBHID` task and the shell call it.
+- New hardware commands (`ACPI`, `ATA`, `DEVICES`, `DRIVERS`, `HWINFO`) live
+  in `shell_hw.c`; `HELP` has 39 entries and `scripts/verify-shell.py` is the
+  source of truth for the summaries.  `verify-hw.py` boots PC, Q35, USB HID
+  and USB storage configurations and never touches a physical disk.
 
 - Page size is 4096 everywhere; `PAGE_SIZE`/`PAGE_MASK` live in `pmm.h`.
 - Virtual layout: PML4[0] identity map of 4 GiB, PML4[256] direct map at

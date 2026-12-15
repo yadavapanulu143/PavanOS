@@ -53,6 +53,7 @@ enum {
     BOOT_FLAG_BOOT_DRIVE = 1u << 2,
     BOOT_FLAG_FRAMEBUFFER = 1u << 3,
     BOOT_FLAG_MEMINFO = 1u << 4,
+    BOOT_FLAG_ACPI = 1u << 5,
 };
 
 struct boot_framebuffer {
@@ -76,6 +77,7 @@ struct boot_info {
     uint8_t firmware;           /* enum boot_firmware */
     uint8_t flags;              /* BOOT_FLAG_* */
     uint32_t boot_drive;        /* BIOS drive number or BOOT_NO_DRIVE */
+    uint64_t acpi_rsdp_phys;    /* RSDP address from the loader, 0 if absent */
     const char *loader;         /* boot loader name, may be NULL */
     const char *cmdline;        /* kernel command line, may be NULL */
     uintptr_t info_phys;        /* structure handed over by the firmware */

@@ -6,6 +6,7 @@
 #include <pic.h>
 #include <stdint.h>
 #include <thread.h>
+#include <usb_hid.h>
 #include <wait_queue.h>
 
 #define KB_DATA_PORT   0x60
@@ -133,15 +134,32 @@ struct wait_queue *keyboard_wait_queue(void)
 
 void keyboard_wait_for_input(void)
 {
+    /* USB keyboards are polled from this path: the shell is the console
+     * owner, and polling here cannot race a storage transfer in another
+     * thread.  A queued character makes the caller's next read succeed. */
+    if (usb_hid_poll() > 0)
+        return;
+
     if (!thread_active()) {
         __asm__ volatile("sti; hlt");
         return;
     }
 
+    uint64_t deadline = usb_hid_count() > 0 ? thread_now_ticks() + 1 : 0;
+
     /* If the insertion fails the caller re-checks the queue and yields; a
      * spurious wake-up only costs one loop iteration. */
-    (void)thread_block_on_queue(&keyboard_waiters, 0);
+    (void)thread_block_on_queue(&keyboard_waiters, deadline);
     thread_yield();
+}
+
+bool keyboard_inject_char(char c)
+{
+    if (!char_queue_push(&queue, c))
+        return false;
+
+    keyboard_wake_reader();
+    return true;
 }
 
 size_t keyboard_read_for(int pid, char *dst, size_t max)
