@@ -25,6 +25,15 @@
 #define PCI_HEADER_TYPE 0x0E
 #define PCI_BAR0 0x10
 #define PCI_INTERRUPT_LINE 0x3C
+#define PCI_STATUS 0x06
+#define PCI_CAPABILITY_LIST 0x34
+
+#define PCI_STATUS_CAPABILITIES 0x0010u
+#define PCI_CAP_ID_PM 0x01u
+#define PCI_CAP_ID_MAX 48u
+#define PCI_PM_CTRL 0x04u
+#define PCI_PM_CTRL_STATE_MASK 0x0003u
+#define PCI_PM_STATE_D0 0x0000u
 
 #define PCI_COMMAND_IO 0x0001u
 #define PCI_COMMAND_MEMORY 0x0002u
@@ -47,6 +56,8 @@
 #define PCI_SUBCLASS_USB 0x03u
 #define PCI_SUBCLASS_SATA 0x06u
 #define PCI_SATA_PROG_IF_AHCI 0x01u
+#define PCI_SUBCLASS_NVME 0x08u
+#define PCI_NVME_PROG_IF 0x02u
 
 /* Programming interfaces of the USB serial bus subclass. */
 #define PCI_USB_PROG_IF_UHCI 0x00u
@@ -135,6 +146,20 @@ int pci_enumerate(const struct pci_bus_ops *ops, struct pci_table *table);
 /* Enable memory decoding, bus mastering and clear INTx disable. */
 int pci_enable_device(const struct pci_bus_ops *ops,
                       const struct pci_device *device);
+
+/*
+ * Walk the capability list for `id`.  Returns the configuration offset of the
+ * capability, or -1 when the device has no capability list or no match.  The
+ * walk is bounded and never follows a pointer outside 0x40..0xFF.
+ */
+int pci_find_capability(const struct pci_bus_ops *ops,
+                        struct pci_address address, uint8_t id);
+
+/*
+ * Put the function into PCI power state D0 when it advertises a PM
+ * capability.  Returns 0 when the device is in D0 (or has no PM capability).
+ */
+int pci_set_power_d0(const struct pci_bus_ops *ops, struct pci_address address);
 
 /* Lookup helpers. */
 const struct pci_device *pci_find_class(const struct pci_table *table,

@@ -52,6 +52,53 @@ struct acpi_madt_info {
     uint32_t x2apics;
 };
 
+/* Generic address structure (ACPI 2.0+), used by the FADT reset register. */
+struct acpi_gas {
+    uint8_t space;      /* 0 = system memory, 1 = system I/O, 2 = PCI config */
+    uint8_t bit_width;
+    uint8_t bit_offset;
+    uint8_t access_size; /* 1, 2, 3 (word), 4 (dword), 0 = undefined        */
+    uint64_t address;
+} __attribute__((packed));
+
+#define ACPI_GAS_MEMORY 0u
+#define ACPI_GAS_IO     1u
+#define ACPI_GAS_PCI    2u
+
+/* FADT fields PavanOS consumes.  Offsets are the ACPI 6.x layout: Flags at
+ * 112 (after the one reserved byte at 111), RESET_REG at 116 and RESET_VALUE
+ * at 128, so a table shorter than 129 bytes has no reset register even when
+ * the capability flag is set.  Every field is checked against the declared
+ * table length before it is read. */
+#define ACPI_FADT_FLAGS_OFFSET        112u
+#define ACPI_FADT_RESET_REG_OFFSET    116u
+#define ACPI_FADT_RESET_REG_BYTES     12u
+#define ACPI_FADT_MIN_BYTES           116u
+#define ACPI_FADT_RESET_VALUE_OFFSET  128u
+#define ACPI_FADT_RESET_MIN_BYTES     129u
+#define ACPI_FADT_FLAG_RESET_REG_SUP  0x00000400u
+#define ACPI_FADT_FLAG_SLEEP_BUTTON   0x00002000u
+
+struct acpi_fadt_info {
+    bool valid;
+    uint8_t revision;
+    uint32_t length;
+    uint32_t flags;
+    uint16_t sci_int;
+    uint32_t smi_command;
+    uint8_t acpi_enable;
+    uint32_t pm1a_event;
+    uint32_t pm1b_event;
+    uint32_t pm1a_control;
+    uint32_t pm1b_control;
+    uint32_t pm_timer;
+    uint64_t dsdt;
+    bool have_reset;
+    struct acpi_gas reset;
+    uint8_t reset_value;
+    bool reset_supported;   /* a space/access combination we can drive */
+};
+
 struct acpi_table_ref {
     uint64_t address;
     uint32_t length;
@@ -72,6 +119,10 @@ struct acpi_info {
     bool have_madt;
     int madt_status;
     struct acpi_madt_info madt;
+    bool have_fadt;
+    int fadt_status;
+    struct acpi_fadt_info fadt;
+    bool rsdp_copy;         /* the RSDP came from the loader as a copy */
     int last_status;
     char last_error[48];
 };
@@ -99,6 +150,20 @@ int acpi_validate_table(const void *data, uint32_t available,
 /* Validate and walk the MADT entries. */
 int acpi_parse_madt(const void *data, uint32_t available,
                     struct acpi_madt_info *out);
+
+/*
+ * Validate the FADT and extract the power-management fields.  Only fields
+ * that fit inside the declared table length are read; `out` is zeroed first,
+ * so an unusable table leaves `valid` false rather than stale data.
+ */
+int acpi_parse_fadt(const void *data, uint32_t available,
+                    struct acpi_fadt_info *out);
+
+/* True when the FADT gives a PM1 control block we can write an S5 request to. */
+bool acpi_can_power_off(const struct acpi_fadt_info *fadt);
+
+/* True when the FADT reset register is present and in a supported space. */
+bool acpi_can_reset(const struct acpi_fadt_info *fadt);
 
 /* Read-only discovery, called once after paging is ready. */
 int acpi_init(void);

@@ -29,6 +29,9 @@
 
 #define BOOTINFO_MAGIC 0x50415642u /* "PAVB" */
 
+/* Longest RSDP: the ACPI 2.0+ structure is 36 bytes. */
+#define BOOT_RSDP_MAX 36u
+
 #define MULTIBOOT1_BOOTLOADER_MAGIC 0x2BADB002u
 #define MULTIBOOT2_BOOTLOADER_MAGIC 0x36D76289u
 
@@ -78,6 +81,9 @@ struct boot_info {
     uint8_t flags;              /* BOOT_FLAG_* */
     uint32_t boot_drive;        /* BIOS drive number or BOOT_NO_DRIVE */
     uint64_t acpi_rsdp_phys;    /* RSDP address from the loader, 0 if absent */
+    uint8_t acpi_rsdp[BOOT_RSDP_MAX]; /* Multiboot2 tag 14/15 payload copy */
+    uint8_t acpi_rsdp_bytes;    /* valid bytes in acpi_rsdp, 0 when absent */
+    uint64_t efi_system_table;  /* Multiboot2 EFI tag, 0 when absent */
     const char *loader;         /* boot loader name, may be NULL */
     const char *cmdline;        /* kernel command line, may be NULL */
     uintptr_t info_phys;        /* structure handed over by the firmware */

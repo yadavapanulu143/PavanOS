@@ -162,6 +162,106 @@ int acpi_parse_madt(const void *data, uint32_t available,
     return ACPI_OK;
 }
 
+static uint32_t read_u32(const uint8_t *bytes, uint32_t offset)
+{
+    uint32_t value;
+
+    memcpy(&value, bytes + offset, 4);
+    return value;
+}
+
+static uint16_t read_u16(const uint8_t *bytes, uint32_t offset)
+{
+    uint16_t value;
+
+    memcpy(&value, bytes + offset, 2);
+    return value;
+}
+
+static uint64_t read_u64(const uint8_t *bytes, uint32_t offset)
+{
+    uint64_t value;
+
+    memcpy(&value, bytes + offset, 8);
+    return value;
+}
+
+int acpi_parse_fadt(const void *data, uint32_t available,
+                    struct acpi_fadt_info *out)
+{
+    if (out == NULL)
+        return ACPI_EINVAL;
+
+    memset(out, 0, sizeof(*out));
+
+    uint32_t length = 0;
+    int rc = acpi_validate_table(data, available, "FACP", &length);
+
+    if (rc != ACPI_OK)
+        return rc;
+
+    if (length < ACPI_FADT_MIN_BYTES)
+        return ACPI_ETRUNCATED;
+
+    const uint8_t *bytes = data;
+
+    out->length = length;
+    out->revision = bytes[8];
+    out->sci_int = read_u16(bytes, 46);
+    out->smi_command = read_u32(bytes, 48);
+    out->acpi_enable = bytes[52];
+    out->pm1a_event = read_u32(bytes, 56);
+    out->pm1b_event = read_u32(bytes, 60);
+    out->pm1a_control = read_u32(bytes, 64);
+    out->pm1b_control = read_u32(bytes, 68);
+    out->pm_timer = read_u32(bytes, 76);
+    out->dsdt = read_u32(bytes, 40);
+    out->flags = read_u32(bytes, ACPI_FADT_FLAGS_OFFSET);
+
+    if ((out->flags & ACPI_FADT_FLAG_RESET_REG_SUP) != 0 &&
+        length >= ACPI_FADT_RESET_MIN_BYTES) {
+        const uint8_t *gas = bytes + ACPI_FADT_RESET_REG_OFFSET;
+
+        out->reset.space = gas[0];
+        out->reset.bit_width = gas[1];
+        out->reset.bit_offset = gas[2];
+        out->reset.access_size = gas[3];
+        out->reset.address = read_u64(gas, 4);
+        out->reset_value = bytes[ACPI_FADT_RESET_VALUE_OFFSET];
+        out->have_reset = out->reset.address != 0 && out->reset_value != 0;
+    }
+
+    /*
+     * Only the two address spaces the kernel can drive without a PCI
+     * configuration walk are accepted, and only the access widths the CPU
+     * can issue.  Anything else is reported as unsupported instead of being
+     * guessed at.
+     */
+    if (out->have_reset) {
+        bool space_ok = out->reset.space == ACPI_GAS_IO ||
+                        out->reset.space == ACPI_GAS_MEMORY;
+        bool size_ok = out->reset.access_size == 1 ||
+                       out->reset.access_size == 2 ||
+                       out->reset.access_size == 4;
+
+        out->reset_supported = space_ok && size_ok &&
+                               out->reset.address < 0x100000000ull;
+    }
+
+    out->valid = true;
+    return ACPI_OK;
+}
+
+bool acpi_can_power_off(const struct acpi_fadt_info *fadt)
+{
+    return fadt != NULL && fadt->valid && fadt->pm1a_control != 0;
+}
+
+bool acpi_can_reset(const struct acpi_fadt_info *fadt)
+{
+    return fadt != NULL && fadt->valid && fadt->reset_supported;
+}
+
 const char *acpi_status_string(int status)
 {
     switch (status) {

@@ -115,6 +115,20 @@ def main() -> int:
         check("HWINFO reports PS/2 plus USB HID keyboard support",
               "PS/2, USB HID boot protocol" in chunk, "keyboard line")
 
+        chunk = run(session, "power", "Sources")
+        check("POWER reports the ACPI shutdown and reset paths",
+              "Shutdown" in chunk and "Reset" in chunk and "ACPI" in chunk,
+              next((l for l in lines_of(chunk).splitlines() if "Shutdown" in l), ""))
+
+        chunk = run(session, "nvme", "Status")
+        check("NVME reports no controller on a machine without one",
+              "no such device" in chunk or "not present" in chunk,
+              next((l for l in lines_of(chunk).splitlines() if "Status" in l), ""))
+
+        chunk = run(session, "drivers", "States:")
+        check("the NVMe driver is registered",
+              "nvme" in chunk, next((l for l in lines_of(chunk).splitlines() if l.startswith("nvme")), ""))
+
         chunk = run(session, "devices", "Block devices")
         check("DEVICES combines PCI and block information",
               "PCI devices" in chunk and "Block devices" in chunk,

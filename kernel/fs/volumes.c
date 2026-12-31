@@ -224,6 +224,23 @@ int volumes_current(void)
     return current_volume;
 }
 
+/*
+ * A read-only volume can still be mounted for reading: PavanFS refuses every
+ * write through device_read_only(), so an internal NVMe disk is visible as C:
+ * without ever being modified.  FAT volumes and, in live mode, the internal
+ * disks stay unmountable.
+ */
+static bool volume_mountable(const struct volume_info *volume)
+{
+    if (!volume->read_only)
+        return true;
+
+    if (live_mode && volume->bus != BLOCK_BUS_USB)
+        return false;
+
+    return volume->formatted;
+}
+
 int volumes_select(int index)
 {
     const struct volume_info *volume = volumes_at(index);
@@ -231,7 +248,7 @@ int volumes_select(int index)
     if (volume == NULL)
         return VOLUMES_ENODEV;
 
-    if (volume->read_only)
+    if (!volume_mountable(volume))
         return VOLUMES_EPERM;
 
     block_set_current_volume(volume->block);
@@ -253,7 +270,7 @@ int volumes_mount(int index)
     if (volume == NULL)
         return VOLUMES_ENODEV;
 
-    if (volume->read_only)
+    if (!volume_mountable(volume))
         return VOLUMES_EPERM;
 
     struct block_device *dev = block_device_at(volume->block);

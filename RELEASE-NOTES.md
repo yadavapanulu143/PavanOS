@@ -10,6 +10,32 @@ The release candidate is feature-frozen for the 1.0 line.  Only correctness,
 security, compatibility and documentation fixes belong on this branch before
 the final `1.0.0` tag.
 
+## NVMe and power management
+
+Two capabilities were added on top of the release candidate.  Both are
+deliberately narrow:
+
+- **NVMe (read-only).**  The driver claims a PCI NVMe controller, maps BAR0,
+  resets the controller, builds one admin and one I/O queue pair, identifies
+  the controller and namespace 1, and registers the namespace as a read-only
+  block device.  It submits NVM Read commands only: there is no write, no
+  format, no flush and no firmware download.  A namespace that already holds a
+  PavanFS volume mounts as `C:` and can be read with `DIR`, `TYPE`, `CHKDSK`
+  and ring 3 file calls; `COPY`, `DEL` and `FORMAT` are refused with a
+  read-only error.  `make verify-nvme` proves the image is byte-identical
+  after a full session and that a blank namespace stays unmountable.  The
+  `NVME` command reports the controller, the namespace geometry and the
+  read-only policy, and a failed probe reports the init stage that failed.
+- **ACPI power management.**  `SHUTDOWN` writes an S5 sleep type to the FADT
+  PM1 control block and `REBOOT` uses the FADT reset register, or the chipset
+  reset port when the FADT declares none.  The S5 sleep type lives in the
+  DSDT's `\_S5` package, which would need an AML interpreter, so the two
+  values in use are tried in turn: 5 (the value the specification uses and
+  most boards implement) and 0 (QEMU and Bochs).  A machine that answers
+  neither halts and says so instead of pretending to power off, and `POWER`
+  shows which path is available.  Nothing else in the ACPI path writes
+  firmware memory.
+
 ## Boot media
 
 | Artifact | Firmware | Notes |
@@ -30,13 +56,14 @@ this file because they would be stale as soon as the bundle is rebuilt.
 - **Ring 3**: one PML4 per process, private code/data/stack, guarded stack,
   `int 0x80` syscalls, fault containment, process tree with `SPAWN`/`WAIT`,
   orphans and zombies.
-- **Storage**: ATA PIO and xHCI USB mass storage over Bulk-Only Transport,
-  PavanFS v1, in-memory fallback, transactional mount, `CHKDSK`, `FORMAT`,
-  `MOUNT`/`UNMOUNT` and Live USB read-only protection for internal ATA disks.
+- **Storage**: ATA PIO, xHCI USB mass storage over Bulk-Only Transport and a
+  read-only NVMe namespace, PavanFS v1, in-memory fallback, transactional
+  mount, `CHKDSK`, `FORMAT`, `MOUNT`/`UNMOUNT` and read-only protection for
+  internal ATA and NVMe disks.
 - **User library**: strings, memory, formatted output, console, file streams,
   directories, process wrappers, anonymous mappings and the boundary-tag heap
   allocator (`malloc`, `free`, `calloc`, `realloc`, `aligned_alloc`).
-- **Shell**: 40 CMD-style commands, quoting, redirection for `ECHO`, two-stage
+- **Shell**: 44 CMD-style commands, quoting, redirection for `ECHO`, two-stage
   pipelines, history-free line editing and a documented error model.
 
 ## New in the 1.0 release candidate

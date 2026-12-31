@@ -35,6 +35,7 @@ enum block_bus {
     BLOCK_BUS_NONE = 0,
     BLOCK_BUS_ATA = 1,      /* internal ATA/SATA port: not removable     */
     BLOCK_BUS_USB = 2,      /* USB mass storage: the Live USB medium     */
+    BLOCK_BUS_NVME = 3,     /* internal NVMe namespace: read-only        */
 };
 
 struct block_device {

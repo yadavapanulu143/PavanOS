@@ -27,6 +27,8 @@ make verify-blocking # blocking SYS_READ, wait queues, timeouts, Ctrl+C
 make verify-ipc      # pipes, message queues, descriptor inheritance, pipelines
 make verify-vm       # user mmap/munmap/mprotect, guard pages, page reclaim
 make verify-hw       # PCI/ACPI/driver registry, ATA, AHCI detection, USB HID
+make verify-nvme     # NVMe namespace: read-only mount, reads, refused writes
+make verify-power    # POWER, a real reboot and a real ACPI S5 power-off
 make verify-faults  # fault injection (#BP, #PF) must panic and halt
 make verify-usb-image # USB image on BIOS and UEFI (OVMF)
 make verify-liveusb # two UEFI boots of a disposable copy, persistence
@@ -122,6 +124,14 @@ scripts/         qemu_harness.py, mkuser.py (PEXE/ELF tables and malformed
   runs a probe at most once and records `matched` (no probe), `active` or
   `failed`; never advertise an unimplemented driver as active.  AHCI is
   matched but intentionally has no probe.
+- Power is ACPI-driven and never guessed: `SHUTDOWN` writes S5 SLP_TYP
+  candidates (5, then 0 for QEMU/Bochs, because `\_S5` lives in the DSDT and
+  there is no AML interpreter) to the FADT PM1a/PM1b control block, `REBOOT`
+  uses the FADT reset register when the FADT is long enough to declare one and
+  falls back to port 0xCF9.  A machine that answers neither halts and says so;
+  never report a power-off that did not happen.  The FADT offsets are the
+  ACPI 6.x ones (Flags 112, RESET_REG 116, RESET_VALUE 128) and
+  `tests/host/test_acpi.c` pins them.
 - ACPI is read-only discovery: `kernel/lib/acpi.c` validates the RSDP v1/v2
   checksums and length, the RSDT/XSDT header and every table checksum.  The
   MADT header is 44 bytes (36-byte table header + local-APIC address + flags);
@@ -138,10 +148,34 @@ scripts/         qemu_harness.py, mkuser.py (PEXE/ELF tables and malformed
   Never poll GET_REPORT: QEMU NAKs it while idle, turning every poll into a
   timeout and leaving a stale TRB.  `usb_hid_poll()` takes the preemption lock
   because both the background `USBHID` task and the shell call it.
-- New hardware commands (`ACPI`, `ATA`, `DEVICES`, `DRIVERS`, `HWINFO`) live
-  in `shell_hw.c`; `HELP` has 40 entries and `scripts/verify-shell.py` is the
-  source of truth for the summaries.  `verify-hw.py` boots PC, Q35, USB HID
-  and USB storage configurations and never touches a physical disk.
+- New hardware commands (`ACPI`, `ATA`, `DEVICES`, `DISKS`, `DRIVERS`,
+  `HWINFO`, `NVME`, `POWER`) live in `shell_hw.c`; `HELP` has 44 entries and
+  `scripts/verify-shell.py` is the source of truth for the summaries.
+  `verify-hw.py` boots PC, Q35, USB HID and USB storage configurations and
+  never touches a physical disk; `verify-nvme.py` and `verify-power.py` cover
+  the NVMe namespace and the ACPI power paths.
+
+- NVMe is read-only by construction: `kernel/drivers/nvme.c` submits NVM Read
+  only, the block device's `write` returns `BLOCK_EPERM`, and there is no
+  format, flush-to-media or firmware path.  Never add a write command without
+  turning `read_only` off, because `FORMAT C:` and every ring 3 write trust
+  that flag.  Every register access is a 32-bit aligned 32-bit access (the
+  64-bit fields are two halves): a `memcpy`-based 64-bit access compiles to
+  narrower stores, which QEMU rejects as `mmio_wr_toosmall` and leaves the
+  controller waiting forever.  Queues, data buffers and PRP lists come from
+  `dma_alloc()`, all waits are polled with the `NVME_POLL_LIMIT` bound, and a
+  failed probe records the stage in `ctrl.info.stage` so `HWINFO` and `NVME`
+  can name it.  A namespace whose logical block size is not 512 bytes is
+  reported but never registered.
+- Power transitions go through `kernel/drivers/power.c` and only use values
+  `acpi_init()` validated: S5 is the FADT PM1 control block with the ACPI 6
+  `SLP_TYP`/`SLP_EN` encoding, reset is the FADT reset register, and the
+  chipset port `0xCF9` is a last resort for reset only.  `power_prepare()`
+  kills user processes and unmounts before the transition.  `SHUTDOWN` must
+  never print a success message when the machine is still running: it reports
+  the halt instead, and `verify-power.py` fails when QEMU survives S5.
+- `FORMAT C:` refuses a read-only volume *before* the `Proceed with Format`
+  prompt: asking for confirmation would suggest the answer could change it.
 
 - Page size is 4096 everywhere; `PAGE_SIZE`/`PAGE_MASK` live in `pmm.h`.
 - Virtual layout: PML4[0] identity map of 4 GiB, PML4[256] direct map at

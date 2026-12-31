@@ -410,6 +410,60 @@ static void test_names(void)
     CHECK(strcmp(pci_header_type_name(0x7F), "unknown") == 0);
 }
 
+
+static void test_capabilities(void)
+{
+    struct fake_bus bus;
+    struct pci_bus_ops ops;
+    struct pci_address address = {0, 0, 4};
+
+    fake_init(&bus);
+    ops.read32 = fake_read32;
+    ops.write32 = fake_write32;
+    ops.ctx = &bus;
+
+    /* No status bit yet: the list must not be walked. */
+    CHECK(pci_find_capability(&ops, address, PCI_CAP_ID_PM) == -1);
+
+    struct fake_function *fn = &bus.functions[0][4];
+
+    fn->regs[1] |= PCI_STATUS_CAPABILITIES << 16;   /* status at 0x06 */
+    fn->regs[13] = 0x40u;                           /* capability pointer */
+    fn->regs[0x40 / 4] = 0x5001u;                   /* PM cap, next 0x50 */
+    fn->regs[0x50 / 4] = 0x0005u;                   /* MSI cap, last */
+
+    CHECK(pci_find_capability(&ops, address, PCI_CAP_ID_PM) == 0x40);
+    CHECK(pci_find_capability(&ops, address, 0x05) == 0x50);
+    CHECK(pci_find_capability(&ops, address, 0x11) == -1);
+
+    /* A list that points at itself must terminate instead of looping. */
+    fn->regs[0x50 / 4] = 0x5005u;
+    CHECK(pci_find_capability(&ops, address, 0x11) == -1);
+
+    /* An offset below 0x40 is not a capability header. */
+    fn->regs[13] = 0x10u;
+    CHECK(pci_find_capability(&ops, address, PCI_CAP_ID_PM) == -1);
+
+    fn->regs[13] = 0x40u;
+    fn->regs[0x40 / 4] = 0x0001u;
+
+    /* PMCSR starts in D3hot; pci_set_power_d0 must write D0. */
+    fn->regs[0x44 / 4] = 0x0003u;
+    CHECK(pci_set_power_d0(&ops, address) == 0);
+    CHECK((fn->regs[0x44 / 4] & PCI_PM_CTRL_STATE_MASK) == PCI_PM_STATE_D0);
+
+    /* Already in D0: no write is issued. */
+    bus.writes = 0;
+    CHECK(pci_set_power_d0(&ops, address) == 0);
+    CHECK(bus.writes == 0);
+
+    /* A device without a PM capability is left alone. */
+    fn->regs[1] = 0;
+    bus.writes = 0;
+    CHECK(pci_set_power_d0(&ops, address) == 0);
+    CHECK(bus.writes == 0);
+}
+
 int main(void)
 {
     test_config_address();
@@ -419,6 +473,7 @@ int main(void)
     test_enumerate();
     test_enable();
     test_names();
+    test_capabilities();
 
     printf("%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

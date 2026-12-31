@@ -179,6 +179,11 @@ static inline uint32_t cap_read32(uint32_t offset)
     return mmio_read32(offset);
 }
 
+static inline void cap_write32(uint32_t offset, uint32_t value)
+{
+    mmio_write32(offset, value);
+}
+
 static inline uint32_t op_read32(uint32_t offset)
 {
     return mmio_read32(hc.caplen + offset);
@@ -251,6 +256,94 @@ static bool deadline_passed(uint64_t start_ticks, uint32_t timeout_ms)
     uint64_t ticks = (timeout_ms + 9u) / 10u;
 
     return pit_ticks() - start_ticks >= ticks;
+}
+
+static void set_stage(uint8_t stage, int status)
+{
+    hc.info.stage = stage;
+    hc.info.last_status = status;
+}
+
+/* --- firmware handoff --------------------------------------------------- */
+
+/* xHCI extended capability IDs. */
+#define XHCI_XECP_LEGACY_SUPPORT 1u
+#define XHCI_XECP_MAX 32u
+#define XHCI_XECP_NEXT(cap) (((cap) >> 8) & 0xFFu)
+
+/* USB Legacy Support: bit 16 = BIOS owns the controller, 24 = OS owns it. */
+#define XHCI_LEGSUP_BIOS_OWNED (1u << 16)
+#define XHCI_LEGSUP_OS_OWNED (1u << 24)
+#define XHCI_LEGSUP_SMI_ENABLE 0x0000000Fu
+#define XHCI_HANDOFF_TIMEOUT_MS 100u
+
+/*
+ * Ask the firmware to release the controller.  A machine whose firmware keeps
+ * ownership (some AMD laptops route port status through SMM) still lets the
+ * driver continue, but the timeout is recorded so USBINFO can show it: the
+ * reset that follows may then be ignored by the hardware, and that is the
+ * difference between "no controller" and "controller refused to start".
+ */
+static int legacy_handoff(uint32_t hccparams1)
+{
+    uint32_t xecp = (hccparams1 >> 16) & 0xFFFFu;
+
+    if (xecp == 0)
+        return XHCI_OK;
+
+    uint64_t base = (uint64_t)hc.caplen + (uint64_t)xecp * 4u;
+
+    for (uint32_t walk = 0; walk < XHCI_XECP_MAX; walk++) {
+        if (base + 8u > hc.info.mmio_size || base > 0xFFFFFFFFull)
+            return XHCI_OK;
+
+        uint32_t cap = cap_read32((uint32_t)base);
+        uint8_t id = (uint8_t)(cap & 0xFFu);
+
+        if (id == XHCI_XECP_LEGACY_SUPPORT) {
+            if ((cap & XHCI_LEGSUP_BIOS_OWNED) != 0) {
+                cap_write32((uint32_t)base, cap | XHCI_LEGSUP_OS_OWNED);
+
+                uint64_t start = thread_active() ? pit_ticks() : 0;
+
+                for (;;) {
+                    if ((cap_read32((uint32_t)base) &
+                         XHCI_LEGSUP_BIOS_OWNED) == 0)
+                        break;
+
+                    if (thread_active()) {
+                        if (deadline_passed(start, XHCI_HANDOFF_TIMEOUT_MS))
+                            return XHCI_ETIMEOUT;
+
+                        delay_ms(1);
+                    } else {
+                        for (uint32_t spin = 0; spin < 2000u; spin++)
+                            __asm__ volatile("pause");
+                    }
+                }
+            } else {
+                cap_write32((uint32_t)base, cap | XHCI_LEGSUP_OS_OWNED);
+            }
+
+            /* Disable the SMI sources the firmware left enabled. */
+            uint32_t control = cap_read32((uint32_t)base + 4u);
+
+            cap_write32((uint32_t)base + 4u,
+                        control & ~XHCI_LEGSUP_SMI_ENABLE);
+
+            hc.info.legacy_handoff = true;
+            return XHCI_OK;
+        }
+
+        uint8_t next = XHCI_XECP_NEXT(cap);
+
+        if (next == 0)
+            break;
+
+        base += (uint64_t)next * 4u;
+    }
+
+    return XHCI_OK;
 }
 
 /* --- rings -------------------------------------------------------------- */
@@ -580,6 +673,29 @@ static int wait_hc_ready(uint32_t timeout_ms)
     }
 }
 
+static int wait_halt(uint32_t timeout_ms)
+{
+    uint64_t start = thread_active() ? pit_ticks() : 0;
+    uint32_t spins = 0;
+
+    for (;;) {
+        if ((op_read32(OP_USBSTS) & USBSTS_HCH) != 0)
+            return XHCI_OK;
+
+        if (thread_active()) {
+            if (deadline_passed(start, timeout_ms))
+                return XHCI_ETIMEOUT;
+
+            delay_ms(1);
+        } else {
+            if (++spins > timeout_ms * 20000u)
+                return XHCI_ETIMEOUT;
+
+            __asm__ volatile("pause");
+        }
+    }
+}
+
 static void free_setup(void)
 {
     for (uint32_t i = 0; i < XHCI_MAX_SLOTS; i++) {
@@ -773,6 +889,13 @@ int xhci_init(void)
 
     pci_enable_device(pci_bus(), dev);
 
+    /*
+     * A function left in D3 by firmware answers every memory read with ones,
+     * which looks exactly like a broken BAR.  D0 is restored before the first
+     * register read, and memory decoding is enabled above.
+     */
+    pci_set_power_d0(pci_bus(), dev->address);
+
     void *mmio = 0;
 
     if (vmm_map_mmio(bar.address, bar.size, &mmio) != VMM_OK)
@@ -790,25 +913,73 @@ int xhci_init(void)
     hc.rt_offset = (cap_read32(CAP_RTSOFF) & 0xFFFFFFE0u) +
                    RT_INTERRUPTER_OFFSET;
 
-    if (hc.caplen == 0 || hc.db_offset == 0 || hc.rt_offset == 0) {
+    /*
+     * Validate the register block against the BAR size before touching it:
+     * an unassigned or mis-decoded BAR reads as all ones, and every offset
+     * derived from that would walk outside the mapping.
+     */
+    bool caps_ok = hc.caplen >= 0x20u && hc.caplen <= 0x100u &&
+                   (uint64_t)hc.caplen + 0x400u <= bar.size &&
+                   hc.db_offset >= hc.caplen &&
+                   (uint64_t)hc.db_offset + 4u <= bar.size &&
+                   hc.rt_offset >= hc.caplen &&
+                   (uint64_t)hc.rt_offset + 0x20u <= bar.size;
+
+    if (!caps_ok) {
+        set_stage(XHCI_STAGE_CAPS, XHCI_EIO);
         hc.mmio = 0;
         return XHCI_EIO;
     }
 
-    /* Reset, then program the rings and start the controller. */
-    op_write32(OP_USBCMD, 0);
-    op_write32(OP_USBCMD, USBCMD_HCRST);
+    set_stage(XHCI_STAGE_BAR, XHCI_OK);
+    set_stage(XHCI_STAGE_POWER, XHCI_OK);
 
-    int rc = wait_hc_ready(XHCI_RESET_TIMEOUT_MS);
+    int rc = legacy_handoff(cap_read32(CAP_HCCPARAMS1));
+
+    set_stage(XHCI_STAGE_HANDOFF, rc);
+
+    if (rc != XHCI_OK) {
+        /* The firmware refused to let go; the reset below usually fails too,
+         * so stop here with the reason on record. */
+        hc.mmio = 0;
+        return rc;
+    }
+
+    set_stage(XHCI_STAGE_CAPS, XHCI_OK);
+
+    /*
+     * HCRST is only defined while the controller is halted: clear Run/Stop,
+     * wait for HCH, and only then request the reset.  Writing HCRST while the
+     * controller is still running is ignored by real hardware.
+     */
+    op_write32(OP_USBCMD, 0);
+
+    rc = wait_halt(XHCI_RESET_TIMEOUT_MS);
+
+    hc.info.halt_wait = rc == XHCI_OK;
+    set_stage(XHCI_STAGE_HALT, rc);
 
     if (rc != XHCI_OK) {
         hc.mmio = 0;
         return rc;
     }
 
+    op_write32(OP_USBCMD, USBCMD_HCRST);
+
+    rc = wait_hc_ready(XHCI_RESET_TIMEOUT_MS);
+
+    if (rc != XHCI_OK) {
+        set_stage(XHCI_STAGE_RESET, rc);
+        hc.mmio = 0;
+        return rc;
+    }
+
+    set_stage(XHCI_STAGE_RESET, XHCI_OK);
+
     rc = controller_start();
 
     if (rc != XHCI_OK) {
+        set_stage(XHCI_STAGE_RINGS, rc);
         free_setup();
         hc.mmio = 0;
         return rc;
@@ -827,9 +998,12 @@ int xhci_init(void)
     hc.info.present = true;
     hc.info.running = true;
 
+    set_stage(XHCI_STAGE_START, XHCI_OK);
+
     rc = command_noop();
 
     if (rc != XHCI_OK) {
+        set_stage(XHCI_STAGE_COMMAND, rc);
         hc.ready = false;
         hc.info.running = false;
         free_setup();
@@ -837,6 +1011,7 @@ int xhci_init(void)
         return rc;
     }
 
+    set_stage(XHCI_STAGE_READY, XHCI_OK);
     return XHCI_OK;
 }
 
@@ -1545,11 +1720,31 @@ const char *xhci_status_string(int status)
     }
 }
 
+const char *xhci_stage_string(uint8_t stage)
+{
+    switch (stage) {
+    case XHCI_STAGE_NONE:    return "not started";
+    case XHCI_STAGE_BAR:     return "bar mapped";
+    case XHCI_STAGE_POWER:   return "pci D0";
+    case XHCI_STAGE_CAPS:    return "capabilities";
+    case XHCI_STAGE_HANDOFF: return "firmware handoff";
+    case XHCI_STAGE_HALT:    return "halt";
+    case XHCI_STAGE_RESET:   return "reset";
+    case XHCI_STAGE_RINGS:   return "rings";
+    case XHCI_STAGE_START:   return "start";
+    case XHCI_STAGE_COMMAND: return "command ring";
+    case XHCI_STAGE_READY:   return "ready";
+    default:                 return "unknown";
+    }
+}
+
 void xhci_dump_registers(void)
 {
     if (hc.mmio == 0)
         return;
 
+    kprintf("  Stage    %s (%s)\n", xhci_stage_string(hc.info.stage),
+            xhci_status_string(hc.info.last_status));
     kprintf("  USBCMD   %08x\n", op_read32(OP_USBCMD));
     kprintf("  USBSTS   %08x\n", op_read32(OP_USBSTS));
     kprintf("  CONFIG   %08x\n", op_read32(OP_CONFIG));

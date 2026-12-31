@@ -28,6 +28,10 @@ int cmd_ata(struct shell_state *state, const struct shell_args *args);
 int cmd_devices(struct shell_state *state, const struct shell_args *args);
 int cmd_drivers(struct shell_state *state, const struct shell_args *args);
 int cmd_hwinfo(struct shell_state *state, const struct shell_args *args);
+int cmd_nvme(struct shell_state *state, const struct shell_args *args);
+int cmd_power(struct shell_state *state, const struct shell_args *args);
+int cmd_reboot(struct shell_state *state, const struct shell_args *args);
+int cmd_shutdown(struct shell_state *state, const struct shell_args *args);
 
 /* USB diagnostics and volumes (shell/shell_usb.c). */
 int cmd_usb(struct shell_state *state, const struct shell_args *args);

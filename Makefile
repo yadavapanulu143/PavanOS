@@ -113,8 +113,8 @@ TEST_BIN    := $(BUILD)/tests
 	fault-iso verify-faults usb run-usb \
 	test test-host test-qemu disk disk-fresh run-disk clean
 .PHONY:     verify-user verify-userfs verify-elf verify-process verify-libc \
-        verify-heap verify-blocking verify-ipc verify-vm verify-hw \
-        verify-liveusb release
+        verify-heap verify-blocking verify-ipc verify-vm verify-hw verify-nvme \
+        verify-power verify-liveusb release
 
 all: kernel
 
@@ -395,6 +395,15 @@ verify-usb: $(ISO)
 verify-hw: $(ISO)
 	python3 scripts/verify-hw.py $(ISO)
 
+# NVMe namespace: read-only mount, file reads, refused writes, byte-identical
+# image.
+verify-nvme: $(ISO)
+	python3 scripts/verify-nvme.py $(ISO)
+
+# ACPI power paths: POWER, a real reboot and a real power-off.
+verify-power: $(ISO)
+	python3 scripts/verify-power.py $(ISO)
+
 # Ring 3 user mode and file system syscalls over a persistent volume.
 verify-user: $(ISO)
 	python3 scripts/verify-user.py $(ISO)
@@ -425,7 +434,9 @@ HOST_TESTS := $(TEST_BIN)/test_kb_translate $(TEST_BIN)/test_char_queue \
 	$(TEST_BIN)/test_uformat $(TEST_BIN)/test_ustdlib \
 	$(TEST_BIN)/test_uheap $(TEST_BIN)/test_wait_queue \
 	$(TEST_BIN)/test_ipc $(TEST_BIN)/test_vm_policy $(TEST_BIN)/test_pf \
-	$(TEST_BIN)/test_driver $(TEST_BIN)/test_acpi $(TEST_BIN)/test_usb_hid
+	$(TEST_BIN)/test_driver $(TEST_BIN)/test_acpi $(TEST_BIN)/test_usb_hid \
+	$(TEST_BIN)/test_bootinfo $(TEST_BIN)/test_nvme
+
 
 test-host: $(HOST_TESTS)
 	@for test in $(HOST_TESTS); do echo "== $$test"; $$test || exit 1; done
@@ -569,6 +580,16 @@ $(TEST_BIN)/test_acpi: tests/host/test_acpi.c kernel/lib/acpi.c \
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
 
+$(TEST_BIN)/test_bootinfo: tests/host/test_bootinfo.c kernel/lib/bootinfo.c \
+		kernel/lib/memmap.c
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
+
+$(TEST_BIN)/test_nvme: tests/host/test_nvme.c kernel/lib/nvme.c \
+		kernel/lib/kstring.c
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
+
 $(TEST_BIN)/test_usb_hid: tests/host/test_usb_hid.c kernel/lib/usb_hid.c
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
@@ -622,6 +643,8 @@ test-qemu: $(ISO) $(ELF_TEST_IMG) $(PROCESS_TEST_IMG) $(LIBC_TEST_IMG) \
 	python3 scripts/verify-sched.py $(ISO)
 	python3 scripts/verify-usb.py $(ISO)
 	python3 scripts/verify-hw.py $(ISO)
+	python3 scripts/verify-nvme.py $(ISO)
+	python3 scripts/verify-power.py $(ISO)
 	python3 scripts/verify-user.py $(ISO)
 	python3 scripts/verify-userfs.py $(ISO)
 	python3 scripts/verify-elf.py $(ISO) $(ELF_TEST_IMG)

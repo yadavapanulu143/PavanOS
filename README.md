@@ -83,6 +83,18 @@ transfers recover from a bounded error with an explicit status.  `make
 verify-storage` covers four boots of one image: clean format, persistence,
 inode corruption and directory corruption, with `FORMAT C:` as the recovery
 path.
+Milestone 21 adds a read-only NVMe driver and ACPI power management.  The
+driver claims a PCI NVMe controller, maps BAR0, builds one admin and one I/O
+queue pair, identifies the controller and namespace 1, and registers the
+namespace as a read-only block device that only ever submits NVM Read
+commands; a namespace that already holds PavanFS mounts as `C:` and is
+readable with `DIR`, `TYPE`, `CHKDSK` and the ring 3 file calls, while `COPY`,
+`DEL` and `FORMAT` are refused.  `SHUTDOWN` and `REBOOT` use the FADT PM1
+control block and reset register and halt when ACPI describes no such path,
+`POWER` shows which path exists, and `NVME` reports the controller, the
+namespace geometry and the init stage a failed probe stopped at.
+`make verify-nvme` boots a formatted and a blank namespace and proves the
+image is byte-identical afterwards.
 Milestone 20 is the 1.0 release candidate: the public interfaces are frozen,
 the release bundle is built with `make release` (ISO, hybrid USB image,
 manifest and SHA-256 checksums), and the full matrix is exercised on
@@ -730,6 +742,8 @@ make verify-ipc       # pipes, message queues, descriptor inheritance, pipelines
 make verify-vm        # user mmap, mprotect, guard pages, NX and page reclaim
 make verify-usb       # xHCI + USB stick: enumeration, FORMAT, files, reboot, MOUNT
 make verify-hw        # PCI/ACPI/driver registry, ATA, AHCI detection, USB HID
+make verify-nvme      # NVMe namespace: read-only mount, reads, refused writes
+make verify-power     # ACPI power paths: POWER, a real reboot and power-off
 make verify-faults    # fault-injection builds must report and halt, not reboot
 make usb-image        # build/pavanos-usb.img: hybrid MBR, GRUB BIOS + UEFI, FAT32
 make verify-usb-image # boots that image on BIOS and on UEFI (OVMF)
@@ -758,7 +772,9 @@ Writing the image to a stick and booting it: see **Live USB boot** below.
 | `verify-ipc` | 22 checks: M16 version, `RUN` listing, `PIPEDEMO`, `IPCDEMO`, `MQDEMO`, `PIPESTRESS`, `PIPEBLOCK`, `IPCFAIL`, all four `|` pipeline shapes (`help | pipecat` included), `PIPEIDLE` blocked in a read then `KILL`, active IPC objects back to zero, no user process left, flat page counts after repeated runs, and the existing PEXE/ELF64 images |
 | `verify-vm` | 26 checks: M17 version, boot counts, `RUN` listing, `VMTEST`, `MAPTEST`, `UNMAPTEST`, `VMSTRESS` (800 mappings), `MEMISOLATION` with a child, `KILL` of the `VMCHURN` mmap loop, read-only write fault, NX instruction-fetch fault, stack-guard fault, shell survival, repeated runs with a flat free page count, and existing PEXE/ELF64 images |
 | `verify-userfs` | 27 checks over two boots of one PavanFS image: `FORMAT`, `FCREATE`, `FREAD`, `FAPPEND`, `FDIR`, `FSTAT`, `FREMOVE`, `FERRORS`, two concurrent `FMULTI` processes, `FHOLD` exiting with an open descriptor, `DEL` invalidating another process's handle, repeated runs leaving pages and blocks unchanged, `CHKDSK`, and reboot persistence |
-| `verify-hw` | 25 checks: PCI and ACPI discovery on PC, `ACPI`/`PCI`/`DRIVERS`/`HWINFO` output, ATA failure reporting, Q35 AHCI detection without claiming a driver, `PCI` detail, USB HID enumeration and typed input, HID report counters, and USB mass-storage driver binding |
+| `verify-nvme` | 18 checks over two boots of one 16 MiB namespace: the controller is brought up as a read-only block device, `NVME` reports identity/geometry/policy, `MOUNT` lists and mounts it as `C:`, `DIR`/`TYPE`/`CHKDSK` read a real PavanFS volume, `COPY`/`DEL`/`FORMAT` are refused, the read counter advances, the image is byte-identical afterwards, and a blank namespace is reported unformatted and never mounted or formatted |
+| `verify-power` | 11 checks: `POWER` reports the shutdown and reset paths, `HELP SHUTDOWN`/`HELP REBOOT`, `REBOOT` replays the boot banner and the shell works afterwards, and `SHUTDOWN` really ends the QEMU process instead of claiming a power-off it did not perform |
+| `verify-hw` | 28 checks: PCI and ACPI discovery on PC, `ACPI`/`PCI`/`DRIVERS`/`HWINFO` output, ATA failure reporting, Q35 AHCI detection without claiming a driver, `PCI` detail, `POWER`, `NVME` on a machine without a controller, the NVMe driver registration, USB HID enumeration and typed input, HID report counters, and USB mass-storage driver binding |
 | `verify-usb` | 38 checks over four boots: xHCI detection, device enumeration, `USB`/`USBINFO` output, `FORMAT` on a stick, `PAVANFS1` superblock on the image, file create/read/copy, `CHKDSK`, reboot persistence, read-only session leaves the image byte-identical, `MOUNT` switching between the ATA disk and the stick, a controller with no device attached, and live mode keeping the internal ATA disk read-only while the stick owns `C:` |
 | `verify-faults` | `#BP` and `#PF` dumps with `CR2`, halting instead of rebooting |
 | `verify-usb-image` | one image, two boots: BIOS (GRUB 2 `boot.img`/`core.img` from the MBR) and UEFI (OVMF runs `BOOTX64.EFI`), then a third UEFI boot that counts lit pixels in the firmware framebuffer, because UEFI machines have no VGA text mode |
@@ -848,7 +864,9 @@ scripts/        qemu_harness.py, mkuser.py (PEXE and ELF tables, malformed
                 verify-sched.py,
                 verify-usb.py, verify-user.py, verify-elf.py,
                 verify-process.py, verify-libc.py, verify-heap.py,
-                verify-blocking.py, verify-hw.py, verify-faults.py,
+                verify-blocking.py, verify-hw.py, verify-nvme.py,
+                verify-power.py,
+                verify-faults.py,
                 verify-liveusb.py, make-release.py
 ```
 

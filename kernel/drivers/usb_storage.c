@@ -353,18 +353,47 @@ static int storage_start(struct usb_storage *storage, struct usb_device *device)
                           sizeof(storage->info.vendor), storage->info.product,
                           sizeof(storage->info.product));
 
-    uint8_t capacity[8];
+    /*
+     * READ CAPACITY can answer from a data stage the firmware left behind
+     * (OVMF probes the stick before handing over), so the answer is only
+     * trusted once two consecutive requests agree.
+     */
+    uint32_t capacity_last_lba = 0;
+    uint32_t capacity_block_size = 0;
+    bool have_capacity = false;
+    int capacity_rc = USB_EIO;
 
-    usb_msc_cdb_read_capacity10(cdb);
+    for (uint32_t attempt = 0; attempt < 3; attempt++) {
+        uint8_t capacity[8];
+        uint32_t capacity_moved = 0;
+        uint32_t last_lba = 0;
+        uint32_t block_size = 0;
 
-    if (bot_transfer(storage, cdb, 10, capacity, sizeof(capacity), true,
-                     &moved) != USB_OK)
+        usb_msc_cdb_read_capacity10(cdb);
+
+        capacity_rc = bot_transfer(storage, cdb, 10, capacity,
+                                   sizeof(capacity), true, &capacity_moved);
+
+        if (capacity_rc != USB_OK)
+            continue;
+
+        usb_msc_parse_capacity(capacity, capacity_moved, &last_lba,
+                               &block_size);
+
+        if (have_capacity && last_lba == capacity_last_lba &&
+            block_size == capacity_block_size)
+            break;
+
+        capacity_last_lba = last_lba;
+        capacity_block_size = block_size;
+        have_capacity = true;
+    }
+
+    if (capacity_rc != USB_OK || !have_capacity)
         return USB_EIO;
 
-    uint32_t last_lba = 0;
-    uint32_t block_size = 0;
-
-    usb_msc_parse_capacity(capacity, moved, &last_lba, &block_size);
+    uint32_t last_lba = capacity_last_lba;
+    uint32_t block_size = capacity_block_size;
 
     if (block_size == 0)
         block_size = BLOCK_SECTOR_SIZE;

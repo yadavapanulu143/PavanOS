@@ -7,7 +7,9 @@
 #include <console.h>
 #include <driver.h>
 #include <kstring.h>
+#include <nvme.h>
 #include <pci_io.h>
+#include <power.h>
 #include <shell_cmds.h>
 #include <stdint.h>
 #include <usb_core.h>
@@ -154,7 +156,24 @@ int cmd_acpi(struct shell_state *state, const struct shell_args *args)
                 acpi_status_string(acpi->madt_status));
     }
 
-    kprintf("  Access          read-only discovery, no power management\n");
+    if (acpi->have_fadt) {
+        const struct acpi_fadt_info *fadt = &acpi->fadt;
+
+        kprintf("  PM1 blocks      event %04x, control %04x, timer %04x\n",
+                (unsigned)fadt->pm1a_event, (unsigned)fadt->pm1a_control,
+                (unsigned)fadt->pm_timer);
+
+        if (fadt->have_reset && fadt->reset_supported)
+            kprintf("  Reset register  %s %08x, value %02x\n",
+                    fadt->reset.space == ACPI_GAS_IO ? "I/O" : "memory",
+                    (unsigned)fadt->reset.address,
+                    (unsigned)fadt->reset_value);
+        else
+            kprintf("  Reset register  none in the FADT\n");
+    }
+
+    kprintf("  Access          read-only discovery; S5 and reset only via "
+            "SHUTDOWN/REBOOT\n");
     return SHELL_CONTINUE;
 }
 
@@ -253,6 +272,7 @@ static void print_block_devices(void)
         put_text(dev->name != NULL ? dev->name : "?", 12);
         put_text(dev->bus == BLOCK_BUS_USB  ? "usb"
                  : dev->bus == BLOCK_BUS_ATA ? "ata"
+                 : dev->bus == BLOCK_BUS_NVME ? "nvme"
                                              : "?",
                  7);
         put_uint(dev->sector_count, 10);
@@ -388,6 +408,20 @@ int cmd_hwinfo(struct shell_state *state, const struct shell_args *args)
     }
 
     kprintf("\n");
+    kprintf("  NVMe            ");
+    {
+        const struct nvme_info *nvme = nvme_info();
+
+        if (nvme->running)
+            kprintf("%s, %u sectors read-only (%s)\n", nvme->model,
+                    (unsigned)(nvme->blocks > 0xFFFFFFFFull
+                                   ? 0xFFFFFFFFu
+                                   : (uint32_t)nvme->blocks),
+                    nvme_stage_string(nvme->stage));
+        else
+            kprintf("%s (%s)\n", nvme_status_string(nvme->last_status),
+                    nvme_stage_string(nvme->stage));
+    }
     kprintf("  USB             %s, %d device%s, %d HID keyboard%s\n",
             xhci_ready() ? "xHCI ready" : "no controller",
             usb_device_count(), usb_device_count() == 1 ? "" : "s",
@@ -399,4 +433,95 @@ int cmd_hwinfo(struct shell_state *state, const struct shell_args *args)
             ahci_controller_count() == 1 ? "" : "s");
     kprintf("  Keyboard        PS/2, USB HID boot protocol\n");
     return SHELL_CONTINUE;
+}
+
+int cmd_nvme(struct shell_state *state, const struct shell_args *args)
+{
+    (void)state;
+    (void)args;
+
+    const struct nvme_info *info = nvme_info();
+
+    kprintf("NVMe\n");
+
+    if (!info->present) {
+        kprintf("  Status          not present\n");
+        kprintf("  Probe           %s\n", nvme_status_string(info->last_status));
+        return SHELL_CONTINUE;
+    }
+
+    kprintf("  Status          %s (%s)\n",
+            nvme_status_string(info->last_status),
+            nvme_stage_string(info->stage));
+
+    if (!info->running)
+        return SHELL_CONTINUE;
+
+    kprintf("  Controller      %04x:%04x at %02x:%02x.%u\n",
+            (unsigned)info->vendor_id, (unsigned)info->device_id,
+            (unsigned)info->bus, (unsigned)info->device,
+            (unsigned)info->function);
+    kprintf("  Model           %s\n", info->model[0] ? info->model : "unknown");
+    kprintf("  Serial          %s\n",
+            info->serial[0] ? info->serial : "unknown");
+    kprintf("  Firmware        %s\n",
+            info->firmware[0] ? info->firmware : "unknown");
+    kprintf("  Version         %u.%u\n", (unsigned)(info->version >> 16),
+            (unsigned)((info->version >> 8) & 0xFFu));
+    kprintf("  Registers       %p, %u KiB, queue depth %u, stride %u\n",
+            (void *)(uintptr_t)info->mmio_phys,
+            (unsigned)(info->mmio_size / 1024),
+            (unsigned)info->max_queue_entries + 1u,
+            (unsigned)info->doorbell_stride);
+    kprintf("  Namespace       id %u of %u, %u blocks of %u bytes\n",
+            (unsigned)info->namespace_id, (unsigned)info->namespace_count,
+            (unsigned)(info->blocks > 0xFFFFFFFFull ? 0xFFFFFFFFu
+                                                    : (uint32_t)info->blocks),
+            (unsigned)info->lba_size);
+    kprintf("  Access          %s\n",
+            info->read_only ? "read-only: NVM Read only, no write, no format"
+                            : "read-write");
+    kprintf("  Reads           %u, errors %u\n", (unsigned)info->reads,
+            (unsigned)info->errors);
+    return SHELL_CONTINUE;
+}
+
+int cmd_power(struct shell_state *state, const struct shell_args *args)
+{
+    (void)state;
+    (void)args;
+
+    kprintf("Power management\n");
+    kprintf("  Shutdown        %s%s\n", power_shutdown_method(),
+            power_can_power_off() ? "" : " - the CPU halts instead");
+    kprintf("  Reset           %s\n", power_reset_method());
+    kprintf("  Commands        SHUTDOWN powers off, REBOOT restarts\n");
+    kprintf("  Sources         ACPI FADT only, never a guessed port\n");
+    return SHELL_CONTINUE;
+}
+
+int cmd_shutdown(struct shell_state *state, const struct shell_args *args)
+{
+    (void)state;
+    (void)args;
+
+    if (!power_can_power_off())
+        kprintf("ACPI S5 is unavailable: halting the CPU instead.\n");
+    else
+        kprintf("Shutting down (%s).\n", power_shutdown_method());
+
+    power_shutdown();
+}
+
+int cmd_reboot(struct shell_state *state, const struct shell_args *args)
+{
+    (void)state;
+    (void)args;
+
+    if (!power_can_reset())
+        kprintf("No ACPI reset register: trying the chipset reset port.\n");
+    else
+        kprintf("Restarting (%s).\n", power_reset_method());
+
+    power_reboot();
 }

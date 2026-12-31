@@ -39,6 +39,7 @@
 #include <vfs.h>
 #include <volumes.h>
 #include <vga.h>
+#include <nvme.h>
 #include <vmm.h>
 #include <xhci.h>
 
@@ -48,6 +49,12 @@ static int xhci_probe(const struct driver_device *device)
 {
     (void)device;
     return xhci_init();
+}
+
+static int nvme_probe(const struct driver_device *device)
+{
+    (void)device;
+    return nvme_init();
 }
 
 static const struct driver boot_drivers[] = {
@@ -80,6 +87,19 @@ static const struct driver boot_drivers[] = {
             .mask = DRIVER_MATCH_CLASS | DRIVER_MATCH_SUBCLASS |
                     DRIVER_MATCH_PROG_IF,
         },
+    },
+    {
+        .name = "nvme",
+        .description = "NVMe namespace (read-only)",
+        .bus = DRIVER_BUS_PCI,
+        .match = {
+            .class_code = PCI_CLASS_STORAGE,
+            .subclass = PCI_SUBCLASS_NVME,
+            .prog_if = PCI_NVME_PROG_IF,
+            .mask = DRIVER_MATCH_CLASS | DRIVER_MATCH_SUBCLASS |
+                    DRIVER_MATCH_PROG_IF,
+        },
+        .probe = nvme_probe,
     },
     {
         .name = "usb-storage",
@@ -328,6 +348,19 @@ void kmain(uint32_t magic, uint32_t mb_info)
                 ata_sector_count(), ata_sector_count() / 2);
     else
         kprintf("Disk: none (%s)\n", block_status_string(disk));
+
+    const struct nvme_info *nvme = nvme_info();
+
+    if (nvme->running)
+        kprintf("Disk: NVMe %s, %u blocks read-only\n",
+                nvme->model[0] ? nvme->model : "namespace",
+                (unsigned)(nvme->blocks > 0xFFFFFFFFull
+                               ? 0xFFFFFFFFu
+                               : (uint32_t)nvme->blocks));
+    else if (nvme->present)
+        kprintf("Disk: NVMe present, %s at %s\n",
+                nvme_status_string(nvme->last_status),
+                nvme_stage_string(nvme->stage));
 
     const struct driver_entry *xhci_entry = driver_find("xhci");
     int usb_rc = xhci_ready()

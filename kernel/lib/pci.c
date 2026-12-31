@@ -274,6 +274,61 @@ int pci_enable_device(const struct pci_bus_ops *ops,
     return 0;
 }
 
+int pci_find_capability(const struct pci_bus_ops *ops,
+                        struct pci_address address, uint8_t id)
+{
+    if (ops == NULL)
+        return -1;
+
+    uint16_t status = pci_read16(ops, address, PCI_STATUS);
+
+    if ((status & PCI_STATUS_CAPABILITIES) == 0)
+        return -1;
+
+    uint8_t offset = (uint8_t)(pci_read16(ops, address, PCI_CAPABILITY_LIST) &
+                               0xFFu);
+
+    for (uint32_t walk = 0; walk < PCI_CAP_ID_MAX; walk++) {
+        if (offset < 0x40)
+            return -1;
+
+        uint8_t header = pci_read8(ops, address, offset);
+
+        if (header == id)
+            return offset;
+        if (header == 0xFF)
+            return -1;
+
+        uint8_t next = pci_read8(ops, address, (uint8_t)(offset + 1u));
+
+        if (next == 0 || next == offset)
+            return -1;
+
+        offset = next;
+    }
+
+    return -1;
+}
+
+int pci_set_power_d0(const struct pci_bus_ops *ops, struct pci_address address)
+{
+    int cap = pci_find_capability(ops, address, PCI_CAP_ID_PM);
+
+    if (cap < 0)
+        return 0;
+
+    uint16_t control = pci_read16(ops, address, (uint8_t)(cap + PCI_PM_CTRL));
+
+    if ((control & PCI_PM_CTRL_STATE_MASK) == PCI_PM_STATE_D0)
+        return 0;
+
+    control &= (uint16_t)~PCI_PM_CTRL_STATE_MASK;
+    control |= PCI_PM_STATE_D0;
+    pci_write16(ops, address, (uint8_t)(cap + PCI_PM_CTRL), control);
+
+    return 0;
+}
+
 const struct pci_device *pci_find_class(const struct pci_table *table,
                                         uint8_t class_code, uint8_t subclass)
 {

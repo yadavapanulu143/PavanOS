@@ -51,11 +51,15 @@ HELP_SUMMARIES = [
     ("MEMTEST", "Runs the kernel memory self test."),
     ("MOUNT", "Lists volumes or mounts one as C:."),
     ("MOVE", "Moves a file or renames a directory."),
+    ("NVME", "Shows the NVMe controller and its namespace."),
     ("PCI", "Lists PCI devices or shows one device in detail."),
+    ("POWER", "Shows the shutdown and reset paths."),
     ("RD", "Removes an empty directory."),
+    ("REBOOT", "Restarts the machine through ACPI."),
     ("REN", "Renames a file."),
     ("RUN", "Starts a user program in ring 3."),
     ("SCHED", "Displays scheduler statistics."),
+    ("SHUTDOWN", "Powers the machine off through ACPI S5."),
     ("SPAWN", "Starts a user program and returns its PID."),
     ("START", "Starts a kernel task, or lists the task names."),
     ("TASKLIST", "Displays the running tasks."),
@@ -123,7 +127,7 @@ def main() -> int:
         chunk = send_command(session, "help", "Provides help information")
         lines = output_lines(chunk)
         missing = [line for line in HELP_LINES if line not in lines]
-        check("HELP lists all forty commands", not missing,
+        check("HELP lists all forty-four commands", not missing,
               "; ".join(missing) if missing else
               " ".join(name for name, _ in HELP_SUMMARIES))
 

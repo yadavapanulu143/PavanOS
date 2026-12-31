@@ -71,11 +71,30 @@ struct xhci_info {
     bool address64;
     bool context64;
     uint32_t port_power_control;
+    uint8_t stage;          /* enum xhci_stage: how far init() got */
+    int last_status;        /* XHCI_* result of the last init step */
+    bool legacy_handoff;    /* firmware handed the controller over */
+    bool halt_wait;         /* the controller reached Halted before reset */
     uint64_t events;
     uint64_t commands;
     uint64_t transfers;
     uint64_t timeouts;
     uint64_t errors;
+};
+
+/* Init progress, reported by USBINFO so a physical failure is diagnosable. */
+enum xhci_stage {
+    XHCI_STAGE_NONE = 0,
+    XHCI_STAGE_BAR,         /* BAR probed and mapped */
+    XHCI_STAGE_POWER,       /* PCI power state D0 requested */
+    XHCI_STAGE_CAPS,        /* CAPLENGTH/RTSOFF/DBOFF validated */
+    XHCI_STAGE_HANDOFF,     /* BIOS/OS ownership handoff */
+    XHCI_STAGE_HALT,        /* controller halted before the reset */
+    XHCI_STAGE_RESET,       /* HCRST completed */
+    XHCI_STAGE_RINGS,       /* DCBAA, command and event rings programmed */
+    XHCI_STAGE_START,       /* USBCMD.RS accepted */
+    XHCI_STAGE_COMMAND,     /* first No-Op command completed */
+    XHCI_STAGE_READY,
 };
 
 struct xhci_port {
@@ -122,6 +141,7 @@ int xhci_endpoint_reset(uint32_t slot, uint8_t endpoint_id);
 uint8_t xhci_default_ep0_packet(uint8_t speed);
 
 const char *xhci_status_string(int status);
+const char *xhci_stage_string(uint8_t stage);
 void xhci_dump_registers(void);
 
 #endif

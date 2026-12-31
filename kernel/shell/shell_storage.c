@@ -90,6 +90,8 @@ static const char *volume_bus_name(const struct volume_info *volume)
         return volume->read_only ? "ata/ro" : "ata";
     case BLOCK_BUS_USB:
         return volume->read_only ? "usb/ro" : "usb";
+    case BLOCK_BUS_NVME:
+        return volume->read_only ? "nvme/ro" : "nvme";
     default:
         return "?";
     }

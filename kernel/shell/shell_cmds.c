@@ -680,18 +680,22 @@ static int cmd_format(struct shell_state *state, const struct shell_args *args)
         return SHELL_CONTINUE;
     }
 
+    struct block_device *dev = block_device_at(volume);
+
+    /* A read-only volume is refused before the prompt: PavanOS never writes to
+     * an internal disk, and asking for confirmation first would suggest that
+     * the answer could change that. */
+    if (dev != NULL && dev->read_only) {
+        kprintf("Drive C: is read-only: PavanOS never writes to an internal "
+                "disk.\n");
+        return SHELL_CONTINUE;
+    }
+
     kprintf("\nWARNING: ALL DATA ON DRIVE C: WILL BE LOST!\n");
     kprintf("Proceed with Format (Y/N)? ");
 
     if (!prompt_yes_no())
         return SHELL_CONTINUE;
-
-    struct block_device *dev = block_device_at(volume);
-    if (dev->read_only) {
-        kprintf("Drive C: is read-only: live USB mode never writes to "
-                "internal disks.\n");
-        return SHELL_CONTINUE;
-    }
 
     vfs_guard_enter();
     int rc = pfs_format(dev);
@@ -1564,11 +1568,15 @@ const struct shell_command shell_commands[] = {
     { "MEMTEST", "[pages]",       "Runs the kernel memory self test.", cmd_memtest },
     { "MOUNT",  "[volume]",       "Lists volumes or mounts one as C:.", cmd_mount },
     { "MOVE",   "source destination", "Moves a file or renames a directory.", cmd_move },
+    { "NVME",   "",               "Shows the NVMe controller and its namespace.", cmd_nvme },
     { "PCI",    "[address]",      "Lists PCI devices or shows one device in detail.", cmd_pci },
+    { "POWER",  "",               "Shows the shutdown and reset paths.", cmd_power },
     { "RD",     "[drive:]path",   "Removes an empty directory.", cmd_rd },
+    { "REBOOT", "",               "Restarts the machine through ACPI.", cmd_reboot },
     { "REN",    "oldname newname", "Renames a file.", cmd_ren },
     { "RUN",    "<program>",      "Starts a user program in ring 3.", cmd_run },
     { "SCHED",  "",               "Displays scheduler statistics.", cmd_sched },
+    { "SHUTDOWN", "",             "Powers the machine off through ACPI S5.", cmd_shutdown },
     { "SPAWN",  "<program|path> [args...]", "Starts a user program and returns its PID.", cmd_spawn },
     { "START",  "[task]",         "Starts a kernel task, or lists the task names.", cmd_start },
     { "TASKLIST", "",             "Displays the running tasks.", cmd_tasklist },

@@ -149,18 +149,47 @@ static void parse_multiboot2(uint32_t info_addr, struct boot_info *out)
         }
         case MB2_TAG_ACPI_OLD:
         case MB2_TAG_ACPI_NEW: {
-            const struct mb2_tag_acpi *acpi = (const struct mb2_tag_acpi *)tag;
+            /*
+             * The tag payload is a *copy* of the RSDP, not a pointer to it
+             * (Multiboot 2 spec, tags 14/15).  Reading it as an address is
+             * what made physical UEFI boots report "RSDP not found": the
+             * first eight payload bytes are the "RSD PTR " signature, which
+             * is not a physical address.  A payload of exactly eight bytes
+             * is the older draft's address form and is still accepted.
+             */
+            const uint8_t *payload = (const uint8_t *)tag +
+                                     sizeof(struct mb2_tag);
+            uint32_t payload_bytes = tag->size - (uint32_t)sizeof(*tag);
 
-            if (tag->size >= sizeof(*acpi) && acpi->rsdp_address != 0) {
-                out->acpi_rsdp_phys = acpi->rsdp_address;
+            if (payload_bytes >= 20u &&
+                payload_bytes <= BOOT_RSDP_MAX &&
+                memcmp(payload, "RSD PTR ", 8) == 0) {
+                memcpy(out->acpi_rsdp, payload, payload_bytes);
+                out->acpi_rsdp_bytes = (uint8_t)payload_bytes;
                 out->flags |= BOOT_FLAG_ACPI;
+            } else if (payload_bytes == 8) {
+                uint64_t address;
+
+                memcpy(&address, payload, 8);
+
+                if (address != 0) {
+                    out->acpi_rsdp_phys = address;
+                    out->flags |= BOOT_FLAG_ACPI;
+                }
             }
             break;
         }
         case MB2_TAG_EFI32:
-        case MB2_TAG_EFI64:
+        case MB2_TAG_EFI64: {
+            const struct mb2_tag_efi64 *efi =
+                (const struct mb2_tag_efi64 *)tag;
+
+            if (tag->size >= sizeof(*efi))
+                out->efi_system_table = efi->pointer;
+
             out->firmware = BOOT_FIRMWARE_UEFI;
             break;
+        }
         default:
             break;
         }
