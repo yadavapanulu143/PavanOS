@@ -453,11 +453,12 @@ scripts/         qemu_harness.py, mkuser.py (PEXE/ELF tables and malformed
 
 ## Workflow
 
-- **Permanent instruction from the maintainer: push after every milestone.**
-  One milestone per branch; when it is tested, commit it and push the branch to
-  `origin` immediately (then open or update its pull request) — never leave a
-  finished milestone local.  Do not push straight to `main`: branch, push, PR.
-  Do not wait to be asked.
+- **Permanent instruction from the maintainer: commit and push to `main` after
+  every milestone, and never leave one local.**  Work directly on `main`:
+  `git checkout main && git add -A && git commit && git push origin main`.
+  Do not create a work branch and do not open a pull request unless asked.  If
+  a branch or PR was already made, push the work to `main` and delete the
+  branch (local and remote).  Do not wait to be asked to push.
 - Run `make test` (or at least `make test-host` plus the relevant
   `verify-*`) before committing; QEMU tests are the only way to catch boot and
   paging regressions.
